@@ -4,7 +4,6 @@ const config: CapacitorConfig = {
   appId: 'com.verlan.camera',
   appName: 'VERLAN',
   webDir: 'dist',
-  bundledWebRuntime: false,
   backgroundColor: '#050507',
   android: {
     allowMixedContent: true,

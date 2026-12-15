@@ -1,6 +1,7 @@
 import type { OpticalZoomStop } from '../camera/LensManager';
 import type { Lut3DPayload } from '../camera/WebGL2LutRenderer';
 import { buildProceduralLut3D, parseCubeLut } from './CubeLutParser';
+import { decodeNothingOrVerlanQrPayload } from './PresetQrEngine';
 
 export interface NothingCameraPreset {
   id: string;
@@ -319,7 +320,6 @@ export async function importPresetFromFile(file: File): Promise<NothingCameraPre
   }
 
   // Otherwise parse Nothing / VERLAN JSON preset file
-  const { decodeNothingOrVerlanQrPayload } = await import('./PresetQrEngine');
   const decoded = decodeNothingOrVerlanQrPayload(text);
   await persistCustomPreset(decoded);
   return decoded;

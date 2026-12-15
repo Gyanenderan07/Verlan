@@ -5,6 +5,7 @@ dist/
 *.local
 android/.gradle/
 android/app/build/
+android/app/src/main/assets/public/
 android/build/
 android/local.properties
 android/capacitor-cordova-android-plugins/

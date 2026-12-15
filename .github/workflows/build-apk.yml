@@ -1,138 +1,57 @@
-name: Build & Release VERLAN Universal APK
+name: Build VERLAN Android APK
 
 on:
   push:
     branches:
       - main
-      - master
-    tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  build-android-apk:
-    name: Compile VERLAN-universal.apk (JDK 17 + Capacitor 6)
+  build-apk:
+    name: Build VERLAN Universal Debug APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout VERLAN Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
 
-      - name: Setup JDK 17 (Eclipse Temurin)
+      - name: Set up Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK (API 34)
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Setup Gradle 8.5
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.5'
-
-      - name: Install Web & Capacitor Dependencies
+      - name: Install dependencies
         run: npm install
 
-      - name: Typecheck & Build Production WebGL2 Bundle
+      - name: Build web application
         run: npm run build
 
-      - name: Sync Capacitor Android Native Project
-        run: npx cap sync android
-
-      - name: Bootstrap Gradle Wrapper & Signing Keystore
-        working-directory: android
-        env:
-          SECRET_KS_B64: ${{ secrets.VERLAN_KEYSTORE_BASE64 }}
-          SECRET_KS_PASS: ${{ secrets.VERLAN_KEYSTORE_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.VERLAN_KEY_ALIAS }}
-          SECRET_KEY_PASS: ${{ secrets.VERLAN_KEY_PASSWORD }}
+      - name: Sync Capacitor Android platform
         run: |
-          if [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            gradle wrapper --gradle-version 8.5
+          if [ ! -d "android" ]; then
+            npx cap add android
           fi
-          chmod +x ./gradlew
+          npx cap sync android
 
-          KEYSTORE_FILE="$RUNNER_TEMP/verlan-release.keystore"
-          if [ -n "$SECRET_KS_B64" ]; then
-            echo "$SECRET_KS_B64" | base64 --decode > "$KEYSTORE_FILE"
-            echo "VERLAN_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "VERLAN_KEYSTORE_PASSWORD=$SECRET_KS_PASS" >> "$GITHUB_ENV"
-            echo "VERLAN_KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "VERLAN_KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias verlan_universal \
-              -storepass verlan2027 \
-              -keypass verlan2027 \
-              -dname "CN=VERLAN Camera, OU=Mobile Optics, O=VERLAN, L=London, ST=LDN, C=GB"
-            echo "VERLAN_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "VERLAN_KEYSTORE_PASSWORD=verlan2027" >> "$GITHUB_ENV"
-            echo "VERLAN_KEY_ALIAS=verlan_universal" >> "$GITHUB_ENV"
-            echo "VERLAN_KEY_PASSWORD=verlan2027" >> "$GITHUB_ENV"
-          fi
+      - name: Grant execute permission to Gradle Wrapper
+        run: chmod +x android/gradlew
 
-      - name: Compile Signed Universal & Debug Android APKs
-        working-directory: android
-        run: ./gradlew assembleRelease assembleDebug --stacktrace
+      - name: Compile Android Debug APK
+        run: cd android && ./gradlew assembleDebug
 
-      - name: Package VERLAN-universal.apk
-        run: |
-          mkdir -p release-artifacts
-          RELEASE_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          DEBUG_APK=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-
-          if [ -n "$RELEASE_APK" ]; then
-            cp "$RELEASE_APK" release-artifacts/VERLAN-universal.apk
-          elif [ -n "$DEBUG_APK" ]; then
-            cp "$DEBUG_APK" release-artifacts/VERLAN-universal.apk
-          else
-            echo "Error: No APK generated!" >&2
-            exit 1
-          fi
-
-          if [ -n "$DEBUG_APK" ]; then
-            cp "$DEBUG_APK" release-artifacts/VERLAN-debug.apk
-          fi
-          ls -lh release-artifacts/
-
-      - name: Upload VERLAN-universal.apk Workflow Artifact
+      - name: Upload VERLAN-universal-apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: VERLAN-universal-apk
-          path: release-artifacts/VERLAN-universal.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
-      - name: Publish VERLAN-universal.apk to GitHub Releases
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('VERLAN {0}', github.ref_name) || format('VERLAN Universal Build #{0}', github.run_number) }}
-          body: |
-            ### VERLAN — Universal Spatial DualCam & WebGL2 3D LUT Studio
-            - **Artifact:** `VERLAN-universal.apk` (Signed Universal Android APK — Nothing CMF Phone 2 Pro & Android 7.0+ / API 24–34)
-            - **UI Engine:** iOS 27 Liquid Glass (`glisse` + Real-Time Snell Bevel `<feDisplacementMap>` & RGB Chromatic Dispersion)
-            - **DualCam Core:** Hardware Concurrent Rear + Front CameraX/Camera2 bridge + Simultaneous `9:16` Portrait & `16:9` Cinema capture
-            - **Color Science:** 60fps WebGL2 `sampler3D` `.CUBE` LUT pipeline + 5 Signature Nothing Presets + QR Preset Scanner & Dot-Matrix Card Generator
-          files: |
-            release-artifacts/VERLAN-universal.apk
-          draft: false
-          prerelease: false
