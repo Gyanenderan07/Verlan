@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Liquid Glass Lens Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26A28,28 0 1,1 53.99,26Z"
+        android:strokeWidth="4.5"
+        android:strokeColor="#FFFFFF" />
+    <!-- Inner Optical Prism Aperture -->
+    <path
+        android:fillColor="#64D2FF"
+        android:fillAlpha="0.32"
+        android:pathData="M54,36A18,18 0 1,1 53.99,36Z" />
+    <!-- Signature Nothing Red Recording Dot -->
+    <path
+        android:fillColor="#D71921"
+        android:pathData="M73,35A5.5,5.5 0 1,1 72.99,35Z" />
+</vector>

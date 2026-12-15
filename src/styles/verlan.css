@@ -1,0 +1,284 @@
+:root {
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Glisse + VERLAN Live Liquid Glass Optical Parameters */
+  --lg-glass-size: 122px;
+  --lg-glass-depth: 0.29;
+  --lg-glass-bend: 1.30;
+  --lg-glass-dispersion: 3.00;
+  --lg-glass-zoom: 1.29;
+  --lg-blur: 14px;
+
+  --verlan-frost-px: 14px;
+  --verlan-prism-shift: 1.6px;
+  --verlan-bevel-opacity: 0.52;
+  --verlan-accent: #ff3b30;
+  --verlan-nothing-red: #d71921;
+  --verlan-gold: #ffd60a;
+  --verlan-cyan: #64d2ff;
+  --verlan-emerald: #30d158;
+
+  --safe-top: max(env(safe-area-inset-top, 0px), 14px);
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
+  --safe-left: max(env(safe-area-inset-left, 0px), 12px);
+  --safe-right: max(env(safe-area-inset-right, 0px), 12px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #050507;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+/* Luxury iOS 27 Bold Title Case Typography */
+.verlan-brand {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  font-size: 13px;
+  text-transform: uppercase;
+  background: linear-gradient(180deg, #ffffff 0%, rgba(255, 255, 255, 0.76) 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.verlan-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.verlan-label {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.verlan-micro {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+}
+
+.nothing-dot-text {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.2px);
+  background-size: 3px 3px;
+  -webkit-background-clip: text;
+}
+
+/* Authentic iOS 27 Liquid Glass Surface Enhancement Layer */
+.verlan-liquid-surface {
+  position: relative;
+  isolation: isolate;
+  backdrop-filter: url(#verlan-liquid-refraction) blur(var(--verlan-frost-px)) saturate(185%) brightness(1.06);
+  -webkit-backdrop-filter: blur(var(--verlan-frost-px)) saturate(185%) brightness(1.06);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.17) 0%,
+    rgba(255, 255, 255, 0.06) 46%,
+    rgba(255, 255, 255, 0.11) 100%
+  );
+  box-shadow:
+    0 12px 34px -8px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0.8px rgba(255, 255, 255, var(--verlan-bevel-opacity)),
+    inset 0 -1px 1.2px rgba(255, 255, 255, 0.16),
+    inset 1px 0 1.5px rgba(100, 210, 255, calc(var(--lg-glass-dispersion) * 0.055)),
+    inset -1px 0 1.5px rgba(255, 95, 109, calc(var(--lg-glass-dispersion) * 0.055));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.25s ease,
+    border-color 0.25s ease;
+}
+
+.verlan-liquid-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    130% 90% at var(--glare-x, 28%) var(--glare-y, 14%),
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.05) 38%,
+    transparent 70%
+  );
+  mix-blend-mode: screen;
+  opacity: 0.85;
+}
+
+.verlan-liquid-surface-active {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.14) 55%,
+    rgba(255, 255, 255, 0.22) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow:
+    0 14px 36px -6px rgba(0, 0, 0, 0.62),
+    0 0 18px rgba(255, 255, 255, 0.14),
+    inset 0 1.2px 1px rgba(255, 255, 255, 0.75),
+    inset 1.5px 0 2px rgba(100, 210, 255, calc(var(--lg-glass-dispersion) * 0.08)),
+    inset -1.5px 0 2px rgba(255, 95, 109, calc(var(--lg-glass-dispersion) * 0.08));
+}
+
+.verlan-btn-press:active {
+  transform: scale(0.94);
+}
+
+/* Viewfinder Layout & Animations */
+.verlan-app-shell {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  background: #050507;
+}
+
+.verlan-canvas-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 50%, #111218 0%, #040406 100%);
+}
+
+.verlan-main-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform: translate3d(0, 0, 0);
+}
+
+.verlan-main-canvas.cinema-mode {
+  height: auto;
+  aspect-ratio: 16 / 9;
+  max-height: 100%;
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+/* Shutter Flash & Focus Reticle */
+@keyframes shutterFlash {
+  0% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+.verlan-shutter-flash {
+  position: fixed;
+  inset: 0;
+  background: #ffffff;
+  pointer-events: none;
+  z-index: 80;
+  animation: shutterFlash 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes focusPulse {
+  0% { transform: translate(-50%, -50%) scale(1.38); opacity: 0.3; }
+  45% { transform: translate(-50%, -50%) scale(0.96); opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 0.95; }
+}
+
+.verlan-focus-reticle {
+  position: absolute;
+  width: 78px;
+  height: 78px;
+  border-radius: 20px;
+  border: 1.6px solid var(--verlan-gold);
+  box-shadow: 0 0 20px rgba(255, 214, 10, 0.32), inset 0 0 10px rgba(255, 214, 10, 0.14);
+  pointer-events: none;
+  z-index: 25;
+  animation: focusPulse 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Dual Frame 16:9 Liquid Glass Guide Overlay */
+@keyframes guideGlow {
+  0%, 100% { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.55), 0 0 28px rgba(100, 210, 255, 0.24), inset 0 0 20px rgba(255, 255, 255, 0.08); }
+  50% { box-shadow: 0 0 0 1.5px rgba(100, 210, 255, 0.85), 0 0 36px rgba(100, 210, 255, 0.38), inset 0 0 24px rgba(100, 210, 255, 0.14); }
+}
+
+.verlan-dual-guide-box {
+  width: calc(100% - 24px);
+  aspect-ratio: 16 / 9;
+  border-radius: 22px;
+  position: relative;
+  pointer-events: none;
+  animation: guideGlow 3.2s ease-in-out infinite;
+}
+
+/* Custom Scrollbars Hidden for Spatial Pill Trays */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Drawer Sheet Backdrop & Slide Animation */
+@keyframes sheetUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 32px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.verlan-sheet-enter {
+  animation: sheetUp 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes recPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.86); }
+}
+
+.verlan-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ff3b30;
+  box-shadow: 0 0 10px #ff3b30;
+  animation: recPulse 1.15s ease-in-out infinite;
+}

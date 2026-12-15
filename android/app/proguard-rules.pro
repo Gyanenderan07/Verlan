@@ -1,0 +1,2 @@
+-keep class com.verlan.camera.** { *; }
+-keep class com.getcapacitor.** { *; }
