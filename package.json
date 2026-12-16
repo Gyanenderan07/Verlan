@@ -2,7 +2,7 @@
   "name": "verlan-camera",
   "private": true,
   "version": "1.0.0",
-  "description": "VERLAN — Universal DualCam & WebGL2 3D LUT Spatial Camera with iOS 27 Liquid Glass UI",
+  "description": "VERLAN — Zero-Lag Dual-Aspect iOS Camera & WebGL2 LUT Studio",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -18,7 +18,6 @@
     "@capacitor/filesystem": "^6.0.1",
     "@capacitor/haptics": "^6.0.1",
     "@capacitor/share": "^6.0.2",
-    "glisse": "^1.0.2",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.460.0",
     "qrcode": "^1.5.4",

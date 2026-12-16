@@ -6,30 +6,21 @@ import { VerlanConcurrentCamera } from './NativeConcurrentCamera';
 export interface VerlanMediaItem {
   id: string;
   type: 'photo' | 'video';
-  captureMode: 'photo' | 'video' | 'slow-mo' | 'time-lapse';
   createdAt: number;
   presetName: string;
   lensLabel: string;
-  resolutionLabel: string;
   durationSec?: number;
   dualOutput: boolean;
+  aspectLabel: string;
   mimeType: string;
-  blob9x16: Blob;
+  blob9x16?: Blob;
   blob16x9?: Blob;
   dcimPath9x16?: string;
   dcimPath16x9?: string;
   totalBytes: number;
 }
 
-export interface StorageQuotaInfo {
-  freeBytes: number;
-  usedBytes: number;
-  totalBytes: number;
-  freeGbFormatted: string;
-  estimatedMinutesRemaining: number;
-}
-
-const DB_NAME = 'verlan_gallery_db_v1';
+const DB_NAME = 'verlan_gallery_db_v2';
 const STORE_NAME = 'captures';
 const DB_VERSION = 1;
 
@@ -48,7 +39,7 @@ function openGalleryDb(): Promise<IDBDatabase> {
   });
 }
 
-async function blobToBase64Pure(blob: Blob): Promise<string> {
+function blobToBase64Pure(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
@@ -65,80 +56,48 @@ async function blobToBase64Pure(blob: Blob): Promise<string> {
   });
 }
 
-function formatTimestampToken(ts: number): string {
+function formatToken(ts: number): string {
   const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(
-    d.getHours()
-  )}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(
+    d.getMinutes()
+  )}${p(d.getSeconds())}`;
 }
 
 export class StorageGalleryManager {
-  public async getStorageQuota(activeMbps: number, dualOutput: boolean): Promise<StorageQuotaInfo> {
-    let freeBytes = 32 * 1024 * 1024 * 1024; // Fallback 32 GB estimate if browser masks quota
-    let usedBytes = 0;
-    let totalBytes = freeBytes;
-
-    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
-      try {
-        const est = await navigator.storage.estimate();
-        if (est.quota && est.quota > 0) {
-          totalBytes = est.quota;
-          usedBytes = est.usage || 0;
-          freeBytes = Math.max(0, totalBytes - usedBytes);
-        }
-      } catch {
-        // Ignore restricted origin quota query
-      }
-    }
-
-    const effectiveMbps = Math.max(8, activeMbps * (dualOutput ? 1.85 : 1.0));
-    const bytesPerSecond = (effectiveMbps * 1_000_000) / 8;
-    const estimatedSeconds = freeBytes / bytesPerSecond;
-    const estimatedMinutesRemaining = Math.max(0, Math.floor(estimatedSeconds / 60));
-    const freeGb = freeBytes / (1024 * 1024 * 1024);
-
-    return {
-      freeBytes,
-      usedBytes,
-      totalBytes,
-      freeGbFormatted: freeGb >= 10 ? `${freeGb.toFixed(1)} GB` : `${freeGb.toFixed(2)} GB`,
-      estimatedMinutesRemaining,
-    };
-  }
-
-  /**
-   * Writes captured 9:16 and 16:9 files to native Android DCIM/VERLAN/ storage
-   * and persists in IndexedDB for instant side-by-side VERLAN Gallery playback.
-   */
   public async saveCapture(
     item: Omit<VerlanMediaItem, 'id' | 'totalBytes' | 'dcimPath9x16' | 'dcimPath16x9'>
   ): Promise<VerlanMediaItem> {
-    const id = `verlan_${item.createdAt}_${Math.random().toString(36).slice(2, 8)}`;
-    const token = formatTimestampToken(item.createdAt);
+    const id = `verlan_${item.createdAt}_${Math.random().toString(36).slice(2, 7)}`;
+    const token = formatToken(item.createdAt);
     const ext =
       item.type === 'photo'
-        ? item.mimeType.includes('png')
-          ? 'png'
-          : 'jpg'
+        ? 'jpg'
         : item.mimeType.includes('mp4')
         ? 'mp4'
         : 'webm';
-
-    const file9x16 = `VERLAN_${token}_9x16.${ext}`;
-    const file16x9 = `VERLAN_${token}_16x9.${ext}`;
 
     let dcimPath9x16: string | undefined;
     let dcimPath16x9: string | undefined;
 
     if (Capacitor.isNativePlatform()) {
-      dcimPath9x16 = await this.writeBlobToDcim(file9x16, item.blob9x16, item.mimeType);
-      if (item.dualOutput && item.blob16x9) {
-        dcimPath16x9 = await this.writeBlobToDcim(file16x9, item.blob16x9, item.mimeType);
+      if (item.blob9x16) {
+        dcimPath9x16 = await this.writeBlobToDcim(
+          `VERLAN_Portrait_9x16_${token}.${ext}`,
+          item.blob9x16,
+          item.mimeType
+        );
+      }
+      if (item.blob16x9) {
+        dcimPath16x9 = await this.writeBlobToDcim(
+          `VERLAN_Landscape_16x9_${token}.${ext}`,
+          item.blob16x9,
+          item.mimeType
+        );
       }
     }
 
-    const totalBytes = item.blob9x16.size + (item.blob16x9?.size || 0);
+    const totalBytes = (item.blob9x16?.size || 0) + (item.blob16x9?.size || 0);
     const record: VerlanMediaItem = {
       ...item,
       id,
@@ -157,7 +116,7 @@ export class StorageGalleryManager {
       });
       db.close();
     } catch {
-      // Keep working in-memory even if private browsing blocks IndexedDB
+      // Safe fallback in private mode
     }
 
     return record;
@@ -176,34 +135,30 @@ export class StorageGalleryManager {
         recursive: true,
       }).catch(() => undefined);
 
-      const base64Data = await blobToBase64Pure(blob);
+      const data = await blobToBase64Pure(blob);
       const saved = await Filesystem.writeFile({
         path: relPath,
-        data: base64Data,
+        data,
         directory: Directory.ExternalStorage,
         recursive: true,
       });
 
-      await VerlanConcurrentCamera.scanMediaFile({
-        path: saved.uri,
-        mimeType,
-      }).catch(() => undefined);
-
+      await VerlanConcurrentCamera.scanMediaFile({ path: saved.uri, mimeType }).catch(
+        () => undefined
+      );
       return saved.uri || relPath;
     } catch {
-      // Fallback to Documents/VERLAN on scoped Android 14+ without MANAGE_EXTERNAL_STORAGE if ExternalStorage throws
       try {
-        const base64Data = await blobToBase64Pure(blob);
+        const data = await blobToBase64Pure(blob);
         const savedDoc = await Filesystem.writeFile({
           path: `VERLAN/${fileName}`,
-          data: base64Data,
+          data,
           directory: Directory.Documents,
           recursive: true,
         });
-        await VerlanConcurrentCamera.scanMediaFile({
-          path: savedDoc.uri,
-          mimeType,
-        }).catch(() => undefined);
+        await VerlanConcurrentCamera.scanMediaFile({ path: savedDoc.uri, mimeType }).catch(
+          () => undefined
+        );
         return savedDoc.uri;
       } catch {
         return undefined;
@@ -246,96 +201,79 @@ export class StorageGalleryManager {
     item: VerlanMediaItem,
     aspect: '9x16' | '16x9' | 'both' = 'both'
   ): Promise<string> {
-    const token = formatTimestampToken(item.createdAt);
-    const ext =
-      item.type === 'photo'
-        ? item.mimeType.includes('png')
-          ? 'png'
-          : 'jpg'
-        : item.mimeType.includes('mp4')
-        ? 'mp4'
-        : 'webm';
+    const token = formatToken(item.createdAt);
+    const ext = item.type === 'photo' ? 'jpg' : item.mimeType.includes('mp4') ? 'mp4' : 'webm';
 
     if (Capacitor.isNativePlatform()) {
-      const savedPaths: string[] = [];
-      if (aspect === '9x16' || aspect === 'both') {
-        const p1 = await this.writeBlobToDcim(`VERLAN_${token}_9x16.${ext}`, item.blob9x16, item.mimeType);
-        if (p1) savedPaths.push('9:16');
+      const saved: string[] = [];
+      if ((aspect === '9x16' || aspect === 'both') && item.blob9x16) {
+        const p = await this.writeBlobToDcim(
+          `VERLAN_Portrait_9x16_${token}.${ext}`,
+          item.blob9x16,
+          item.mimeType
+        );
+        if (p) saved.push('9:16');
       }
       if ((aspect === '16x9' || aspect === 'both') && item.blob16x9) {
-        const p2 = await this.writeBlobToDcim(`VERLAN_${token}_16x9.${ext}`, item.blob16x9, item.mimeType);
-        if (p2) savedPaths.push('16:9');
+        const p = await this.writeBlobToDcim(
+          `VERLAN_Landscape_16x9_${token}.${ext}`,
+          item.blob16x9,
+          item.mimeType
+        );
+        if (p) saved.push('16:9');
       }
-      return savedPaths.length > 0
-        ? `Saved (${savedPaths.join(' + ')}) to DCIM/VERLAN`
-        : 'Saved to VERLAN Device Gallery';
+      return saved.length > 0 ? `Saved ${saved.join(' + ')}` : 'Saved';
     }
 
-    // Browser download fallback
-    const triggerDownload = (blob: Blob, filename: string) => {
+    const downloadBlob = (blob: Blob, name: string) => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename;
+      a.download = name;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
-    if (aspect === '9x16' || aspect === 'both') {
-      triggerDownload(item.blob9x16, `VERLAN_${token}_9x16.${ext}`);
+    if ((aspect === '9x16' || aspect === 'both') && item.blob9x16) {
+      downloadBlob(item.blob9x16, `VERLAN_Portrait_9x16_${token}.${ext}`);
     }
     if ((aspect === '16x9' || aspect === 'both') && item.blob16x9) {
       setTimeout(() => {
-        if (item.blob16x9) {
-          triggerDownload(item.blob16x9, `VERLAN_${token}_16x9.${ext}`);
-        }
-      }, 220);
+        if (item.blob16x9) downloadBlob(item.blob16x9, `VERLAN_Landscape_16x9_${token}.${ext}`);
+      }, 200);
     }
 
-    return item.dualOutput && aspect === 'both'
-      ? 'Downloaded 9:16 + 16:9 Dual Output Files'
-      : 'Downloaded Full Clarity Media';
+    return item.dualOutput && aspect === 'both' ? 'Saved 9:16 + 16:9' : 'Saved';
   }
 
-  public async shareCapture(item: VerlanMediaItem, aspect: '9x16' | '16x9' = '9x16'): Promise<void> {
-    const blob = aspect === '16x9' && item.blob16x9 ? item.blob16x9 : item.blob9x16;
-    const token = formatTimestampToken(item.createdAt);
-    const ext =
-      item.type === 'photo'
-        ? item.mimeType.includes('png')
-          ? 'png'
-          : 'jpg'
-        : item.mimeType.includes('mp4')
-        ? 'mp4'
-        : 'webm';
-    const filename = `VERLAN_${token}_${aspect}.${ext}`;
+  public async shareCapture(item: VerlanMediaItem, aspect: '9x16' | '16x9'): Promise<void> {
+    const blob = aspect === '16x9' ? item.blob16x9 || item.blob9x16 : item.blob9x16 || item.blob16x9;
+    if (!blob) return;
+
+    const token = formatToken(item.createdAt);
+    const ext = item.type === 'photo' ? 'jpg' : item.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const fileName =
+      aspect === '16x9'
+        ? `VERLAN_Landscape_16x9_${token}.${ext}`
+        : `VERLAN_Portrait_9x16_${token}.${ext}`;
 
     if (Capacitor.isNativePlatform()) {
       const uri =
         aspect === '16x9'
-          ? item.dcimPath16x9 || (await this.writeBlobToDcim(filename, blob, item.mimeType))
-          : item.dcimPath9x16 || (await this.writeBlobToDcim(filename, blob, item.mimeType));
+          ? item.dcimPath16x9 || (await this.writeBlobToDcim(fileName, blob, item.mimeType))
+          : item.dcimPath9x16 || (await this.writeBlobToDcim(fileName, blob, item.mimeType));
       if (uri) {
-        await Share.share({
-          title: `VERLAN ${aspect.replace('x', ':')} Capture`,
-          text: `Shot on VERLAN · ${item.presetName} · ${item.lensLabel}`,
-          url: uri,
-          dialogTitle: 'Share VERLAN Capture',
-        });
+        await Share.share({ title: 'VERLAN', url: uri });
         return;
       }
     }
 
     if (typeof navigator !== 'undefined' && navigator.share) {
-      const file = new File([blob], filename, { type: item.mimeType });
+      const file = new File([blob], fileName, { type: item.mimeType });
       if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: 'VERLAN Capture',
-          text: `Shot on VERLAN · ${item.presetName}`,
-          files: [file],
-        });
+        await navigator.share({ title: 'VERLAN', files: [file] });
         return;
       }
     }

@@ -14,11 +14,6 @@ interface MediaTrackCapabilities {
     max: number;
     step: number;
   };
-  colorTemperature?: {
-    min: number;
-    max: number;
-    step: number;
-  };
 }
 
 interface MediaTrackConstraintSet {
@@ -34,6 +29,9 @@ interface HTMLCanvasElement {
   captureStream(frameRate?: number): MediaStream;
 }
 
-interface CanvasCaptureMediaStreamTrack extends MediaStreamTrack {
-  requestFrame(): void;
+interface HTMLVideoElement {
+  requestVideoFrameCallback?(
+    callback: (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata) => void
+  ): number;
+  cancelVideoFrameCallback?(handle: number): void;
 }
