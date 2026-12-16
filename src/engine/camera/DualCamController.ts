@@ -14,6 +14,7 @@ export type GridOverlayMode = 'off' | '3x3' | 'golden';
 export interface DualCamEngineState {
   ready: boolean;
   switchingCamera: boolean;
+  statusMessage: string | null;
   permissionError: string | null;
   facing: 'back' | 'front';
   captureMode: CaptureMode;
@@ -30,6 +31,30 @@ export interface DualCamEngineState {
   recording: boolean;
   paused: boolean;
   recordingSeconds: number;
+}
+
+function describeCameraError(err: unknown): string {
+  if (!err) return 'Camera error. Tap Retry.';
+  const e = err as { name?: string; message?: string };
+  const name = e.name || '';
+  switch (name) {
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+      return 'Camera permission denied. Allow Camera in Android Settings, then tap Retry.';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+      return 'No camera found on this device.';
+    case 'NotReadableError':
+    case 'TrackStartError':
+      return 'Camera is busy or used by another app. Close other camera apps and tap Retry.';
+    case 'OverconstrainedError':
+    case 'ConstraintNotSatisfiedError':
+      return 'Camera resolution unsupported on this device. Tap Retry.';
+    case 'SecurityError':
+      return 'Secure context required for camera access.';
+    default:
+      return e.message ? `Camera unavailable: ${e.message}` : 'Unable to start camera. Tap Retry.';
+  }
 }
 
 function selectHardwareMimeType(): { mimeType: string; bitrate4k: number; bitrate1080: number } {
@@ -61,6 +86,28 @@ function canvasToJpeg(canvas: HTMLCanvasElement, quality = 0.96): Promise<Blob> 
   });
 }
 
+async function acquireVideoStreamWithFallback(
+  candidates: MediaTrackConstraints[]
+): Promise<MediaStream> {
+  let lastError: unknown = new Error('No camera constraints succeeded');
+  for (const constraints of candidates) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video: constraints, audio: false });
+    } catch (err) {
+      lastError = err;
+      const name = (err as { name?: string })?.name || '';
+      // If permission is explicitly denied, stop retrying lower constraints immediately
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        throw err;
+      }
+    }
+  }
+  // Final universal fallback: let the OS pick any working camera
+  return navigator.mediaDevices.getUserMedia({ video: true, audio: false }).catch((finalErr) => {
+    throw lastError || finalErr;
+  });
+}
+
 export class DualCamController {
   public readonly lensManager = new LensManager();
   public readonly renderer = new WebGL2LutRenderer();
@@ -85,11 +132,13 @@ export class DualCamController {
   private rvfcHandle: number | null = null;
   private rafHandle: number | null = null;
   private isMounted = false;
+  private isOpeningStream = false;
   private shaderZoom = 1.0;
 
   private state: DualCamEngineState = {
     ready: false,
     switchingCamera: false,
+    statusMessage: 'Starting camera…',
     permissionError: null,
     facing: 'back',
     captureMode: 'photo',
@@ -111,6 +160,19 @@ export class DualCamController {
   private onStateChange?: (snap: DualCamEngineState) => void;
   private onMediaSaved?: (item: VerlanMediaItem) => void;
   private onShutterFlash?: () => void;
+
+  private handleVisibilityChange = (): void => {
+    if (!this.isMounted || document.hidden || this.state.recording) return;
+    const track = this.activeStream?.getVideoTracks()[0];
+    if (!track || track.readyState !== 'live' || !this.state.ready) {
+      void this.openCameraStream(this.state.facing, this.state.activeLensStop);
+    }
+  };
+
+  private handlePermissionsGranted = (): void => {
+    if (!this.isMounted || this.state.recording) return;
+    void this.openCameraStream(this.state.facing, this.state.activeLensStop);
+  };
 
   public bindCallbacks(cb: {
     onStateChange: (snap: DualCamEngineState) => void;
@@ -136,43 +198,58 @@ export class DualCamController {
     this.canvas9x16 = canvas9x16;
     this.canvas16x9 = canvas16x9;
 
+    // IMPORTANT: Attach hidden <video> to DOM so Android WebView actively decodes frames
     const vid = document.createElement('video');
     vid.autoplay = true;
     vid.muted = true;
     vid.playsInline = true;
     vid.setAttribute('playsinline', 'true');
     vid.setAttribute('webkit-playsinline', 'true');
+    vid.setAttribute('muted', 'true');
+    vid.style.position = 'fixed';
+    vid.style.left = '-2px';
+    vid.style.top = '-2px';
+    vid.style.width = '2px';
+    vid.style.height = '2px';
+    vid.style.opacity = '0.001';
+    vid.style.pointerEvents = 'none';
+    vid.style.zIndex = '-1';
+    document.body.appendChild(vid);
     this.video = vid;
 
     this.renderer.initializeTargets(canvas9x16, canvas16x9);
     this.applyTargetResolutions();
     this.renderer.setLut(initialLut);
 
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('verlan:permissions-granted', this.handlePermissionsGranted);
+
     await this.openCameraStream(this.state.facing, this.state.activeLensStop);
     this.startFrameLoop();
   }
 
   private applyTargetResolutions(): void {
-    // Full-clarity HD/UHD GPU targets tuned for locked 60fps dual capture
-    if (this.state.qualityPreset === '4k30') {
-      this.renderer.setTargetSizes(1080, 1920);
-    } else {
-      this.renderer.setTargetSizes(1080, 1920);
-    }
+    this.renderer.setTargetSizes(1080, 1920);
   }
 
   public async openCameraStream(
     facing: 'back' | 'front',
     lensStop: OpticalZoomStop
   ): Promise<void> {
+    if (this.isOpeningStream) return;
+
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      this.state.permissionError = 'Camera unavailable on this device.';
+      this.state.permissionError = 'Camera API unavailable in this WebView.';
+      this.state.statusMessage = null;
       this.state.ready = false;
       this.emitState();
       return;
     }
 
+    this.isOpeningStream = true;
     this.state.switchingCamera = true;
+    this.state.statusMessage = 'Starting camera…';
+    this.state.permissionError = null;
     this.emitState();
 
     this.stopVideoTracksOnly();
@@ -180,39 +257,46 @@ export class DualCamController {
     const width = this.state.qualityPreset === '4k30' ? 3840 : 1920;
     const height = this.state.qualityPreset === '4k30' ? 2160 : 1080;
     const fps = this.state.qualityPreset === '1080p60' ? 60 : 30;
+    const facingIdeal: 'user' | 'environment' = facing === 'front' ? 'user' : 'environment';
 
     try {
-      let videoConstraints: MediaTrackConstraints;
+      const candidates: MediaTrackConstraints[] = [];
 
-      if (facing === 'front') {
-        videoConstraints = {
-          facingMode: { ideal: 'user' },
+      if (facing === 'back') {
+        const enumerated = await this.lensManager.discoverLenses().catch(() => null);
+        const opt = enumerated?.lensOptions.find((l) => l.stop === lensStop);
+        if (opt?.deviceId) {
+          candidates.push({
+            deviceId: { ideal: opt.deviceId },
+            width: { ideal: width },
+            height: { ideal: height },
+            frameRate: { ideal: fps },
+          });
+        }
+        candidates.push({
+          facingMode: { ideal: facingIdeal },
+          width: { ideal: width },
+          height: { ideal: height },
+          frameRate: { ideal: fps },
+        });
+      } else {
+        candidates.push({
+          facingMode: { ideal: facingIdeal },
           width: { ideal: 1920 },
           height: { ideal: 1080 },
           frameRate: { ideal: 30 },
-        };
-      } else {
-        const enumerated = await this.lensManager.discoverLenses();
-        const opt = enumerated.lensOptions.find((l) => l.stop === lensStop);
-        videoConstraints = opt?.deviceId
-          ? {
-              deviceId: { ideal: opt.deviceId },
-              width: { ideal: width },
-              height: { ideal: height },
-              frameRate: { ideal: fps },
-            }
-          : {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: width },
-              height: { ideal: height },
-              frameRate: { ideal: fps },
-            };
+        });
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: videoConstraints,
-        audio: false,
+      // Relaxed HD fallback & bare facingMode fallback for universal Android hardware compatibility
+      candidates.push({
+        facingMode: { ideal: facingIdeal },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
       });
+      candidates.push({ facingMode: { ideal: facingIdeal } });
+
+      const stream = await acquireVideoStreamWithFallback(candidates);
 
       if (!this.isMounted) {
         stream.getTracks().forEach((t) => t.stop());
@@ -243,9 +327,8 @@ export class DualCamController {
         await this.video.play().catch(() => undefined);
       }
 
-      // Refresh device labels after permission grant
       if (facing === 'back') {
-        await this.lensManager.discoverLenses();
+        await this.lensManager.discoverLenses().catch(() => undefined);
       }
 
       const track = stream.getVideoTracks()[0] ?? null;
@@ -262,25 +345,33 @@ export class DualCamController {
       this.state.activeLensStop = facing === 'back' ? lensStop : 1;
       this.state.ready = true;
       this.state.permissionError = null;
+      this.state.statusMessage = null;
       this.state.switchingCamera = false;
       this.emitState();
+
+      // Restart frame loop cleanly bound to active video element
+      this.startFrameLoop();
     } catch (err) {
       this.state.switchingCamera = false;
       this.state.ready = false;
-      this.state.permissionError =
-        err instanceof Error ? err.message : 'Camera permission required.';
+      this.state.statusMessage = null;
+      this.state.permissionError = describeCameraError(err);
       this.emitState();
+    } finally {
+      this.isOpeningStream = false;
     }
+  }
+
+  public retryCamera(): void {
+    void this.openCameraStream(this.state.facing, this.state.activeLensStop);
   }
 
   private renderCurrentVideoFrame = (): void => {
     const vid = this.video;
     if (!vid || vid.readyState < 2) return;
 
-    const needPortrait =
-      this.state.dualEnabled || this.state.singleAspect === '9:16';
-    const needLandscape =
-      this.state.dualEnabled || this.state.singleAspect === '16:9';
+    const needPortrait = this.state.dualEnabled || this.state.singleAspect === '9:16';
+    const needLandscape = this.state.dualEnabled || this.state.singleAspect === '16:9';
 
     this.renderer.drawTargets(
       vid,
@@ -438,6 +529,7 @@ export class DualCamController {
   }
 
   public async triggerShutter(): Promise<void> {
+    if (!this.state.ready) return;
     if (this.state.recording) {
       await this.stopRecording();
       return;
@@ -461,7 +553,6 @@ export class DualCamController {
       await new Promise((r) => setTimeout(r, 80));
     }
 
-    // Ensure fresh GPU frame before readback
     this.renderCurrentVideoFrame();
     this.onShutterFlash?.();
 
@@ -639,16 +730,25 @@ export class DualCamController {
   private stopVideoTracksOnly(): void {
     this.activeStream?.getTracks().forEach((t) => t.stop());
     this.activeStream = null;
+    if (this.video) {
+      this.video.srcObject = null;
+    }
   }
 
   public dispose(): void {
     this.isMounted = false;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    window.removeEventListener('verlan:permissions-granted', this.handlePermissionsGranted);
     this.cancelFrameLoop();
     if (this.recordTimer !== null) {
       window.clearInterval(this.recordTimer);
       this.recordTimer = null;
     }
     this.stopVideoTracksOnly();
+    if (this.video && this.video.parentElement) {
+      this.video.parentElement.removeChild(this.video);
+    }
+    this.video = null;
     if (this.sharedAudioTrack) {
       this.sharedAudioTrack.stop();
       this.sharedAudioTrack = null;

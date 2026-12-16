@@ -2,15 +2,35 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
 
-  /* Static Hardware-Accelerated iOS Liquid Glass Tokens */
+  /* Static Pre-Calibrated Glisse iOS Liquid Glass Optical Parameters */
+  --lg-glass-size: 150px;
+  --lg-glass-depth: 0.55;
+  --lg-glass-bend: 1.70;
+  --lg-glass-dispersion: 1.40;
+  --lg-glass-zoom: 1.29;
+  --lg-blur: 0px;
+  --lg-foreground: #ffffff;
+  --lg-fill: #f5c518;
+  --lg-on: #30d158;
+  --lg-glass: rgba(18, 18, 22, 0.72);
+  --lg-glass-active: rgba(255, 255, 255, 0.24);
+  --lg-glass-clear: rgba(18, 18, 22, 0.58);
+  --lg-glass-clear-active: rgba(255, 255, 255, 0.26);
+  --lg-surface: rgba(14, 14, 18, 0.90);
+  --lg-surface-edge: rgba(255, 255, 255, 0.18);
+  --lg-segment-track: rgba(18, 18, 22, 0.68);
+  --lg-segment-thumb: rgba(245, 197, 24, 0.28);
+  --lg-segment-label: #ffffff;
+
+  /* High-Contrast Dark Glass Fallback Tokens */
   --glass-bg: rgba(18, 18, 22, 0.72);
   --glass-bg-active: rgba(255, 255, 255, 0.22);
   --glass-sheet-bg: rgba(14, 14, 18, 0.90);
   --glass-border: 1px solid rgba(255, 255, 255, 0.18);
   --glass-border-strong: 1px solid rgba(255, 255, 255, 0.34);
   --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
-  --glass-blur: blur(24px) saturate(180%);
-  --glass-sheet-blur: blur(32px) saturate(180%);
+  --glass-blur: blur(0px) saturate(160%);
+  --glass-sheet-blur: blur(24px) saturate(180%);
 
   /* High-Contrast iOS Camera Palette */
   --ios-yellow: #f5c518;

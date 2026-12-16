@@ -23,10 +23,10 @@
     <!-- Hardware Camera & Concurrent Dual-ISP Feature Declarations -->
     <uses-feature
         android:name="android.hardware.camera"
-        android:required="true" />
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.camera.any"
-        android:required="true" />
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.camera.concurrent"
         android:required="false" />

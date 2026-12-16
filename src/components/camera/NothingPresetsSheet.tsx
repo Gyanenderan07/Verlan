@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Slider } from 'glisse';
 import { Download, FileUp, QrCode, ScanLine, Share2, Trash2, X } from 'lucide-react';
 import { LiquidGlassButton, LiquidGlassSurface, triggerSubtleHaptic } from '../glass';
 import type { OpticalZoomStop } from '../../engine/camera';
@@ -358,21 +359,20 @@ export const NothingPresetsSheet: React.FC<NothingPresetsSheetProps> = ({
             })}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
               <span style={{ fontWeight: 700, color: 'rgba(255,255,255,0.82)' }}>Intensity</span>
               <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#f5c518' }}>
                 {Math.round(lutIntensity * 100)}%
               </span>
             </div>
-            <input
-              type="range"
-              className="verlan-range"
+            <Slider
+              aria-label="LUT Intensity"
               min={0}
               max={100}
               step={1}
               value={Math.round(lutIntensity * 100)}
-              onChange={(e) => onChangeIntensity(Number(e.target.value) / 100)}
+              onValueChange={(v) => onChangeIntensity(v / 100)}
             />
           </div>
         </LiquidGlassSurface>

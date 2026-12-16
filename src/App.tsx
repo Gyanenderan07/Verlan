@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SegmentedControl } from 'glisse';
 import {
   ArrowUpDown,
   Camera,
@@ -57,6 +58,7 @@ export const App: React.FC = () => {
   const [state, setState] = useState<DualCamEngineState>({
     ready: false,
     switchingCamera: false,
+    statusMessage: 'Starting camera…',
     permissionError: null,
     facing: 'back',
     captureMode: 'photo',
@@ -324,8 +326,13 @@ export const App: React.FC = () => {
         </LiquidGlassButton>
       </header>
 
-      {/* 2. CENTER VIEWFINDER (flex: 1, Clean Edge-to-Edge Live GPU Canvas) */}
-      <main ref={viewfinderRef} className="verlan-viewfinder" onClick={handleViewfinderTap}>
+      {/* 2. CENTER VIEWFINDER (flex: 1, Clean Edge-to-Edge Live GPU Canvas + Glisse Backdrop) */}
+      <main
+        ref={viewfinderRef}
+        data-glisse-backdrop
+        className="verlan-viewfinder"
+        onClick={handleViewfinderTap}
+      >
         {/* Primary Canvas Host (Unified, PiP background, and Single aspect mode) */}
         <div
           ref={mainHostRef}
@@ -450,33 +457,32 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <div
-            className="verlan-subpill ios-glass"
+            className="verlan-subpill"
             onClick={(e) => e.stopPropagation()}
           >
             {state.dualEnabled ? (
-              (['unified', 'pip', 'split'] as DualViewMode[]).map((m) => (
-                <LiquidGlassButton
-                  key={m}
-                  size="xs"
-                  active={state.dualViewMode === m}
-                  style={{ border: 'none', boxShadow: 'none', background: state.dualViewMode === m ? 'rgba(245,197,24,0.22)' : 'transparent' }}
-                  onClick={() => controllerRef.current?.setDualViewMode(m)}
-                >
-                  {m === 'unified' ? 'Unified' : m === 'pip' ? 'PiP' : 'Split'}
-                </LiquidGlassButton>
-              ))
+              <SegmentedControl
+                size="sm"
+                value={state.dualViewMode}
+                onValueChange={(v) => controllerRef.current?.setDualViewMode(v as DualViewMode)}
+                items={[
+                  { value: 'unified', label: 'Unified' },
+                  { value: 'pip', label: 'PiP' },
+                  { value: 'split', label: 'Split' },
+                ]}
+              />
             ) : (
-              (['9:16', '16:9'] as const).map((a) => (
-                <LiquidGlassButton
-                  key={a}
-                  size="xs"
-                  active={state.singleAspect === a}
-                  style={{ border: 'none', boxShadow: 'none', background: state.singleAspect === a ? 'rgba(245,197,24,0.22)' : 'transparent' }}
-                  onClick={() => controllerRef.current?.setSingleAspect(a)}
-                >
-                  {a}
-                </LiquidGlassButton>
-              ))
+              <SegmentedControl
+                size="sm"
+                value={state.singleAspect}
+                onValueChange={(v) =>
+                  controllerRef.current?.setSingleAspect(v as '9:16' | '16:9')
+                }
+                items={[
+                  { value: '9:16', label: '9:16' },
+                  { value: '16:9', label: '16:9' },
+                ]}
+              />
             )}
           </div>
         )}
@@ -523,11 +529,26 @@ export const App: React.FC = () => {
         {/* Minimal Toast */}
         {toast && <div className="verlan-toast ios-glass">{toast}</div>}
 
-        {/* Permission Fallback */}
+        {/* Camera Starting Status Indicator */}
+        {!state.ready && !state.permissionError && state.statusMessage && (
+          <div
+            style={{ position: 'relative', zIndex: 28, pointerEvents: 'none' }}
+          >
+            <LiquidGlassSurface
+              radius={999}
+              padding="8px 16px"
+              style={{ fontSize: 13, fontWeight: 700 }}
+            >
+              {state.statusMessage}
+            </LiquidGlassSurface>
+          </div>
+        )}
+
+        {/* Clear Camera Error Feedback & Retry Button */}
         {state.permissionError && (
           <div
             onClick={(e) => e.stopPropagation()}
-            style={{ position: 'relative', zIndex: 30, padding: 16 }}
+            style={{ position: 'relative', zIndex: 30, padding: 16, maxWidth: 320 }}
           >
             <LiquidGlassSurface
               sheet
@@ -541,14 +562,24 @@ export const App: React.FC = () => {
                 textAlign: 'center',
               }}
             >
-              <Camera size={26} color="#f5c518" />
-              <span style={{ fontSize: 15, fontWeight: 800 }}>Camera Access</span>
+              <Camera size={28} color="#f5c518" />
+              <span style={{ fontSize: 15, fontWeight: 800 }}>Camera Unavailable</span>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  lineHeight: 1.4,
+                  color: 'rgba(255,255,255,0.82)',
+                }}
+              >
+                {state.permissionError}
+              </span>
               <LiquidGlassButton
                 size="md"
                 active
-                onClick={() => void controllerRef.current?.openCameraStream('back', 1)}
+                onClick={() => controllerRef.current?.retryCamera()}
               >
-                Enable Camera
+                <RefreshCw size={14} />
+                <span>Retry</span>
               </LiquidGlassButton>
             </LiquidGlassSurface>
           </div>

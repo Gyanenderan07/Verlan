@@ -1,4 +1,5 @@
 import React, { useCallback } from 'react';
+import { Button } from 'glisse';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 
 export interface LiquidGlassButtonProps
@@ -60,9 +61,21 @@ export const LiquidGlassButton: React.FC<LiquidGlassButtonProps> = ({
       : 'ios-glass-btn--active'
     : '';
 
+  const glisseTint = active
+    ? tone === 'red'
+      ? '#ff3b30'
+      : tone === 'white'
+      ? '#ffffff'
+      : '#f5c518'
+    : undefined;
+
   return (
-    <button
+    <Button
       type={type}
+      variant="glass"
+      destructive={active && tone === 'red'}
+      tint={glisseTint}
+      size={size === 'md' ? 'lg' : size === 'sm' ? 'md' : 'sm'}
       onClick={handleClick}
       className={`ios-glass-btn ${activeClass} ${className}`.trim()}
       style={{
@@ -72,6 +85,6 @@ export const LiquidGlassButton: React.FC<LiquidGlassButtonProps> = ({
       {...rest}
     >
       {children}
-    </button>
+    </Button>
   );
 };

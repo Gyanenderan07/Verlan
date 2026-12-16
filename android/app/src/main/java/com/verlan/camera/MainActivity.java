@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
 
+import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
@@ -23,7 +24,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VerlanConcurrentCameraPlugin.class);
         super.onCreate(savedInstanceState);
 
-        // Edge-to-edge spatial Liquid Glass viewport & prevent sleep during DualCam recording
+        // Edge-to-edge viewport & prevent sleep during DualCam recording
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -63,6 +64,27 @@ public class MainActivity extends BridgeActivity {
                     needed.toArray(new String[0]),
                     VERLAN_PERMISSIONS_REQ_CODE
             );
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode,
+            @NonNull String[] permissions,
+            @NonNull int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == VERLAN_PERMISSIONS_REQ_CODE) {
+            boolean cameraGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (cameraGranted && getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().post(() ->
+                        getBridge().getWebView().evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('verlan:permissions-granted'));",
+                                null
+                        )
+                );
+            }
         }
     }
 }
