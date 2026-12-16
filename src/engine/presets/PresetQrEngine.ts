@@ -36,7 +36,8 @@ function base64ToUint8(b64: string): Uint8Array {
 
 function normalizeLensStop(val: unknown): OpticalZoomStop {
   const num = Number(val);
-  if (num <= 0.7) return 0.5;
+  if (Number.isNaN(num) || num <= 0) return 1;
+  if (num < 0.85) return Math.max(0.5, Math.min(0.8, Math.round(num * 10) / 10));
   if (num < 1.6) return 1;
   if (num < 3.5) return 2;
   if (num < 7.5) return 5;

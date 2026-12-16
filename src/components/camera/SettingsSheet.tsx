@@ -1,5 +1,5 @@
 import React from 'react';
-import { Layers, X } from 'lucide-react';
+import { Cpu, Layers, X } from 'lucide-react';
 import { triggerSubtleHaptic } from '../glass';
 import type {
   CameraAspectRatio,
@@ -7,6 +7,7 @@ import type {
   DetectedCameraCapabilities,
   FlashMode,
   GridOverlayMode,
+  HdrRuntimeStatus,
   PhotoQualityTier,
   SelfTimerSeconds,
   VideoFrameRateTier,
@@ -25,15 +26,14 @@ export interface SettingsSheetProps {
   photoQuality: PhotoQualityTier;
   photoTimer: SelfTimerSeconds;
   hdrEnabled: boolean;
+  hdrStatus: HdrRuntimeStatus;
   flashMode: FlashMode;
-  ev: number;
   gridMode: GridOverlayMode;
   naturalColor: boolean;
   capabilities: DetectedCameraCapabilities;
   presets: NothingCameraPreset[];
   activePresetId: string;
   onClose: () => void;
-  onSelectCaptureMode: (mode: CaptureMode) => void;
   onSelectVideoResolution: (res: VideoResolutionTier) => void;
   onSelectVideoFps: (fps: VideoFrameRateTier) => void;
   onSelectPhotoQuality: (q: PhotoQualityTier) => void;
@@ -41,15 +41,17 @@ export interface SettingsSheetProps {
   onSelectPrimaryAspect: (aspect: CameraAspectRatio) => void;
   onSelectSecondaryAspect: (aspect: CameraAspectRatio) => void;
   onSelectFlashMode: (mode: FlashMode) => void;
-  onChangeEv: (ev: number) => void;
   onToggleHdr: () => void;
   onSelectGrid: (mode: GridOverlayMode) => void;
   onToggleNaturalColor: () => void;
   onSelectPreset: (preset: NothingCameraPreset) => void;
   onOpenPresetsShelf: () => void;
+  onOpenDiagnostics: () => void;
 }
 
-const ASPECT_OPTIONS: CameraAspectRatio[] = ['9:16', '3:4', '1:1', '4:3', '16:9'];
+const PORTRAIT_ASPECTS: CameraAspectRatio[] = ['9:16', '3:4', '1:1'];
+const LANDSCAPE_ASPECTS: CameraAspectRatio[] = ['16:9', '4:3', '1:1'];
+const SINGLE_ASPECTS: CameraAspectRatio[] = ['9:16', '3:4', '1:1', '4:3', '16:9'];
 
 const FLASH_ITEMS: Array<{ id: FlashMode; label: string }> = [
   { id: 'off', label: 'Off' },
@@ -69,15 +71,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   photoQuality,
   photoTimer,
   hdrEnabled,
+  hdrStatus,
   flashMode,
-  ev,
   gridMode,
   naturalColor,
   capabilities,
   presets,
   activePresetId,
   onClose,
-  onSelectCaptureMode,
   onSelectVideoResolution,
   onSelectVideoFps,
   onSelectPhotoQuality,
@@ -85,12 +86,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onSelectPrimaryAspect,
   onSelectSecondaryAspect,
   onSelectFlashMode,
-  onChangeEv,
   onToggleHdr,
   onSelectGrid,
   onToggleNaturalColor,
   onSelectPreset,
   onOpenPresetsShelf,
+  onOpenDiagnostics,
 }) => {
   if (!open) return null;
 
@@ -99,13 +100,18 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     fn();
   };
 
+  const fps60SupportedForCurrentRes =
+    videoResolution === '4k'
+      ? capabilities.videoMatrix.supports4k60
+      : capabilities.videoMatrix.supports1080p60;
+
   return (
     <div className="verlan-sheet-backdrop" onClick={onClose}>
       <div
         className="verlan-modal-panel verlan-settings-sheet"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sheet Header */}
+        {/* Context-Aware Header (Strictly Separated Photo vs Video Settings) */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
             <div style={{ fontSize: 17, fontWeight: 800 }}>
@@ -125,32 +131,10 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </button>
         </div>
 
-        {/* Mode Tab Switcher (Photo Settings vs Video Settings) — Direct Button Highlight */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <button
-            type="button"
-            className={`verlan-opt-btn${
-              captureMode === 'photo' ? ' verlan-opt-btn--active' : ''
-            }`}
-            onClick={() => tap(() => onSelectCaptureMode('photo'))}
-          >
-            Photo Controls
-          </button>
-          <button
-            type="button"
-            className={`verlan-opt-btn${
-              captureMode === 'video' ? ' verlan-opt-btn--active' : ''
-            }`}
-            onClick={() => tap(() => onSelectCaptureMode('video'))}
-          >
-            Video Controls
-          </button>
-        </div>
-
-        {/* MODE-SPECIFIC CONTROLS */}
+        {/* CONTEXT-AWARE MODE OPTIONS */}
         {captureMode === 'video' ? (
           <>
-            {/* Individual 1080p and 4K Resolution Buttons */}
+            {/* Video Resolution: Separate 1080p / 4K */}
             <div className="verlan-setting-group">
               <span className="verlan-setting-label">Resolution</span>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -165,7 +149,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!capabilities.supports4K}
+                  disabled={!capabilities.videoMatrix.supports4k30}
                   className={`verlan-opt-btn${
                     videoResolution === '4k' ? ' verlan-opt-btn--active' : ''
                   }`}
@@ -176,7 +160,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </div>
             </div>
 
-            {/* Individual 30fps and 60fps Frame Rate Buttons */}
+            {/* Video Frame Rate: Separate 30fps / 60fps (Recalculated dynamically by Resolution) */}
             <div className="verlan-setting-group">
               <span className="verlan-setting-label">Frame Rate</span>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -191,7 +175,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!capabilities.supports60Fps}
+                  disabled={!fps60SupportedForCurrentRes}
                   className={`verlan-opt-btn${
                     videoFps === 60 ? ' verlan-opt-btn--active' : ''
                   }`}
@@ -204,37 +188,11 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </>
         ) : (
           <>
-            {/* Photo Quality: 12MP vs 50MP */}
-            <div className="verlan-setting-group">
-              <span className="verlan-setting-label">Photo Quality</span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <button
-                  type="button"
-                  className={`verlan-opt-btn${
-                    photoQuality === '12MP' ? ' verlan-opt-btn--active' : ''
-                  }`}
-                  onClick={() => tap(() => onSelectPhotoQuality('12MP'))}
-                >
-                  12MP
-                </button>
-                <button
-                  type="button"
-                  disabled={!capabilities.supports50Mp}
-                  className={`verlan-opt-btn${
-                    photoQuality === '50MP' ? ' verlan-opt-btn--active' : ''
-                  }`}
-                  onClick={() => tap(() => onSelectPhotoQuality('50MP'))}
-                >
-                  {capabilities.supports50Mp ? '50MP' : '50MP (Rear Only)'}
-                </button>
-              </div>
-            </div>
-
-            {/* Photo Self-Timer: Off / 3s / 10s */}
+            {/* Photo Timer: Off, 3s, 5s, 10s */}
             <div className="verlan-setting-group">
               <span className="verlan-setting-label">Timer</span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-                {([0, 3, 10] as SelfTimerSeconds[]).map((sec) => (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                {([0, 3, 5, 10] as SelfTimerSeconds[]).map((sec) => (
                   <button
                     key={sec}
                     type="button"
@@ -249,43 +207,36 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               </div>
             </div>
 
-            {/* Exposure Bias (Photo Mode) */}
+            {/* Discovered Truthful Photo Quality (e.g. 12.5MP / 50MP where genuinely supported) */}
             <div className="verlan-setting-group">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="verlan-setting-label">Exposure</span>
-                <button
-                  type="button"
-                  onClick={() => tap(() => onChangeEv(0))}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#f5c518',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
-                >
-                  {ev > 0 ? `+${ev.toFixed(1)}` : ev.toFixed(1)} EV
-                </button>
+              <span className="verlan-setting-label">Photo Resolution</span>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: `repeat(${capabilities.photoResolutions.length}, 1fr)`,
+                  gap: 8,
+                }}
+              >
+                {capabilities.photoResolutions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!opt.supported}
+                    className={`verlan-opt-btn${
+                      photoQuality === opt.id ? ' verlan-opt-btn--active' : ''
+                    }`}
+                    onClick={() => tap(() => onSelectPhotoQuality(opt.id))}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
-              <input
-                type="range"
-                aria-label="Exposure"
-                className="verlan-range"
-                min={-2}
-                max={2}
-                step={0.1}
-                value={ev}
-                onChange={(e) => onChangeEv(parseFloat(e.target.value))}
-              />
             </div>
 
-            {/* Quick Filters / Presets Selector */}
+            {/* Filters & Presets (Photo Settings) */}
             <div className="verlan-setting-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="verlan-setting-label">Filters</span>
+                <span className="verlan-setting-label">Filters &amp; Presets</span>
                 <button
                   type="button"
                   className="verlan-chip-btn"
@@ -297,7 +248,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   }
                 >
                   <Layers size={12} />
-                  <span>Open Presets Tray</span>
+                  <span>Presets Tray</span>
                 </button>
               </div>
               <div
@@ -322,43 +273,58 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </>
         )}
 
-        {/* UNIVERSAL CONTROLS (Both Photo & Video) */}
+        {/* Aspect Ratios: Separate Portrait & Landscape when Dual is ON */}
+        {dualEnabled ? (
+          <>
+            <div className="verlan-setting-group">
+              <span className="verlan-setting-label">Portrait Output Aspect</span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                {PORTRAIT_ASPECTS.map((a) => (
+                  <button
+                    key={a}
+                    type="button"
+                    className={`verlan-opt-btn${
+                      primaryAspect === a ? ' verlan-opt-btn--active' : ''
+                    }`}
+                    onClick={() => tap(() => onSelectPrimaryAspect(a))}
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        {/* Aspect Ratio(s): Primary & Secondary when Dual Capture is ON */}
-        <div className="verlan-setting-group">
-          <span className="verlan-setting-label">
-            {dualEnabled ? 'Main View Aspect Ratio' : 'Aspect Ratio'}
-          </span>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6 }}>
-            {ASPECT_OPTIONS.map((a) => (
-              <button
-                key={a}
-                type="button"
-                className={`verlan-opt-btn${
-                  primaryAspect === a ? ' verlan-opt-btn--active' : ''
-                }`}
-                style={{ height: 36, fontSize: 12 }}
-                onClick={() => tap(() => onSelectPrimaryAspect(a))}
-              >
-                {a}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {dualEnabled && (
+            <div className="verlan-setting-group">
+              <span className="verlan-setting-label">Landscape Output Aspect</span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                {LANDSCAPE_ASPECTS.map((a) => (
+                  <button
+                    key={a}
+                    type="button"
+                    className={`verlan-opt-btn${
+                      secondaryAspect === a ? ' verlan-opt-btn--active' : ''
+                    }`}
+                    onClick={() => tap(() => onSelectSecondaryAspect(a))}
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        ) : (
           <div className="verlan-setting-group">
-            <span className="verlan-setting-label">Second View Aspect Ratio (PiP / Split)</span>
+            <span className="verlan-setting-label">Aspect Ratio</span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6 }}>
-              {ASPECT_OPTIONS.map((a) => (
+              {SINGLE_ASPECTS.map((a) => (
                 <button
                   key={a}
                   type="button"
                   className={`verlan-opt-btn${
-                    secondaryAspect === a ? ' verlan-opt-btn--active' : ''
+                    primaryAspect === a ? ' verlan-opt-btn--active' : ''
                   }`}
                   style={{ height: 36, fontSize: 12 }}
-                  onClick={() => tap(() => onSelectSecondaryAspect(a))}
+                  onClick={() => tap(() => onSelectPrimaryAspect(a))}
                 >
                   {a}
                 </button>
@@ -367,14 +333,17 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </div>
         )}
 
-        {/* 4-Mode Flash / Torch */}
+        {/* Flash (Disabled cleanly when active lens has no flash hardware) */}
         <div className="verlan-setting-group">
-          <span className="verlan-setting-label">Flash</span>
+          <span className="verlan-setting-label">
+            Flash {!capabilities.supportsTorch ? '(Unavailable on Lens)' : ''}
+          </span>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
             {FLASH_ITEMS.map((item) => (
               <button
                 key={item.id}
                 type="button"
+                disabled={!capabilities.supportsTorch && item.id !== 'off'}
                 className={`verlan-opt-btn${
                   flashMode === item.id ? ' verlan-opt-btn--active' : ''
                 }`}
@@ -390,7 +359,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         {/* Composition Grid */}
         <div className="verlan-setting-group">
           <span className="verlan-setting-label">Grid</span>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             {(['off', '3x3', 'golden'] as GridOverlayMode[]).map((m) => (
               <button
                 key={m}
@@ -404,14 +373,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </div>
         </div>
 
-        {/* HDR & Natural Color Toggles */}
+        {/* HDR (Honest Pipeline Mode Label) & Natural Color */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           <button
             type="button"
             className={`verlan-opt-btn${hdrEnabled ? ' verlan-opt-btn--active' : ''}`}
             onClick={() => tap(onToggleHdr)}
           >
-            HDR: {hdrEnabled ? 'ON' : 'OFF'}
+            {hdrEnabled ? hdrStatus.activeMode : 'HDR: OFF'}
           </button>
           <button
             type="button"
@@ -421,6 +390,22 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             Natural: {naturalColor ? 'ON' : 'OFF'}
           </button>
         </div>
+
+        {/* Subtle Internal Hardware Diagnostics Trigger */}
+        <button
+          type="button"
+          className="verlan-opt-btn"
+          style={{ height: 34, fontSize: 11.5, opacity: 0.78 }}
+          onClick={() =>
+            tap(() => {
+              onClose();
+              onOpenDiagnostics();
+            })
+          }
+        >
+          <Cpu size={13} />
+          <span>Hardware Diagnostics</span>
+        </button>
       </div>
     </div>
   );

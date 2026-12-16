@@ -12,6 +12,7 @@ export interface VerlanMediaItem {
   durationSec?: number;
   dualOutput: boolean;
   aspectLabel: string;
+  hdrMode?: string;
   mimeType: string;
   blob9x16?: Blob;
   blob16x9?: Blob;
@@ -65,6 +66,23 @@ function formatToken(ts: number): string {
 }
 
 export class StorageGalleryManager {
+  public async checkLowStorageWarning(): Promise<string | null> {
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      try {
+        const est = await navigator.storage.estimate();
+        if (est.quota && est.quota > 0) {
+          const freeBytes = est.quota - (est.usage || 0);
+          if (freeBytes < 120 * 1024 * 1024) {
+            return 'Low device storage (< 120 MB free)';
+          }
+        }
+      } catch {
+        // Ignore restricted storage estimate
+      }
+    }
+    return null;
+  }
+
   public async saveCapture(
     item: Omit<VerlanMediaItem, 'id' | 'totalBytes' | 'dcimPath9x16' | 'dcimPath16x9'>
   ): Promise<VerlanMediaItem> {
@@ -76,6 +94,7 @@ export class StorageGalleryManager {
         : item.mimeType.includes('mp4')
         ? 'mp4'
         : 'webm';
+    const isVideo = item.type === 'video';
 
     let dcimPath9x16: string | undefined;
     let dcimPath16x9: string | undefined;
@@ -85,14 +104,16 @@ export class StorageGalleryManager {
         dcimPath9x16 = await this.writeBlobToDcim(
           `VERLAN_Portrait_9x16_${token}.${ext}`,
           item.blob9x16,
-          item.mimeType
+          item.mimeType,
+          isVideo
         );
       }
       if (item.blob16x9) {
         dcimPath16x9 = await this.writeBlobToDcim(
           `VERLAN_Landscape_16x9_${token}.${ext}`,
           item.blob16x9,
-          item.mimeType
+          item.mimeType,
+          isVideo
         );
       }
     }
@@ -116,7 +137,7 @@ export class StorageGalleryManager {
       });
       db.close();
     } catch {
-      // Safe fallback in private mode
+      // Safe fallback in restricted browser contexts
     }
 
     return record;
@@ -125,8 +146,32 @@ export class StorageGalleryManager {
   private async writeBlobToDcim(
     fileName: string,
     blob: Blob,
-    mimeType: string
+    mimeType: string,
+    isVideo: boolean
   ): Promise<string | undefined> {
+    let base64Data = '';
+    try {
+      base64Data = await blobToBase64Pure(blob);
+    } catch {
+      return undefined;
+    }
+
+    // 1. Prefer Android 10+ Scoped Storage MediaStore insertion (DCIM/VERLAN)
+    try {
+      const ms = await VerlanConcurrentCamera.saveToMediaStore({
+        fileName,
+        base64Data,
+        mimeType,
+        isVideo,
+      });
+      if (ms.saved && ms.uri) {
+        return ms.uri;
+      }
+    } catch {
+      // Fall through to legacy Filesystem + MediaScanner
+    }
+
+    // 2. Legacy ExternalStorage / Documents fallback
     const relPath = `DCIM/VERLAN/${fileName}`;
     try {
       await Filesystem.mkdir({
@@ -135,10 +180,9 @@ export class StorageGalleryManager {
         recursive: true,
       }).catch(() => undefined);
 
-      const data = await blobToBase64Pure(blob);
       const saved = await Filesystem.writeFile({
         path: relPath,
-        data,
+        data: base64Data,
         directory: Directory.ExternalStorage,
         recursive: true,
       });
@@ -149,10 +193,9 @@ export class StorageGalleryManager {
       return saved.uri || relPath;
     } catch {
       try {
-        const data = await blobToBase64Pure(blob);
         const savedDoc = await Filesystem.writeFile({
           path: `VERLAN/${fileName}`,
-          data,
+          data: base64Data,
           directory: Directory.Documents,
           recursive: true,
         });
@@ -203,6 +246,7 @@ export class StorageGalleryManager {
   ): Promise<string> {
     const token = formatToken(item.createdAt);
     const ext = item.type === 'photo' ? 'jpg' : item.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const isVideo = item.type === 'video';
 
     if (Capacitor.isNativePlatform()) {
       const saved: string[] = [];
@@ -210,19 +254,21 @@ export class StorageGalleryManager {
         const p = await this.writeBlobToDcim(
           `VERLAN_Portrait_9x16_${token}.${ext}`,
           item.blob9x16,
-          item.mimeType
+          item.mimeType,
+          isVideo
         );
-        if (p) saved.push('9:16');
+        if (p) saved.push('Portrait');
       }
       if ((aspect === '16x9' || aspect === 'both') && item.blob16x9) {
         const p = await this.writeBlobToDcim(
           `VERLAN_Landscape_16x9_${token}.${ext}`,
           item.blob16x9,
-          item.mimeType
+          item.mimeType,
+          isVideo
         );
-        if (p) saved.push('16:9');
+        if (p) saved.push('Landscape');
       }
-      return saved.length > 0 ? `Saved ${saved.join(' + ')}` : 'Saved';
+      return saved.length > 0 ? `Saved ${saved.join(' + ')} to DCIM/VERLAN` : 'Saved';
     }
 
     const downloadBlob = (blob: Blob, name: string) => {
@@ -245,7 +291,7 @@ export class StorageGalleryManager {
       }, 200);
     }
 
-    return item.dualOutput && aspect === 'both' ? 'Saved 9:16 + 16:9' : 'Saved';
+    return item.dualOutput && aspect === 'both' ? 'Saved Dual Files' : 'Saved';
   }
 
   public async shareCapture(item: VerlanMediaItem, aspect: '9x16' | '16x9'): Promise<void> {
@@ -254,6 +300,7 @@ export class StorageGalleryManager {
 
     const token = formatToken(item.createdAt);
     const ext = item.type === 'photo' ? 'jpg' : item.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const isVideo = item.type === 'video';
     const fileName =
       aspect === '16x9'
         ? `VERLAN_Landscape_16x9_${token}.${ext}`
@@ -262,8 +309,8 @@ export class StorageGalleryManager {
     if (Capacitor.isNativePlatform()) {
       const uri =
         aspect === '16x9'
-          ? item.dcimPath16x9 || (await this.writeBlobToDcim(fileName, blob, item.mimeType))
-          : item.dcimPath9x16 || (await this.writeBlobToDcim(fileName, blob, item.mimeType));
+          ? item.dcimPath16x9 || (await this.writeBlobToDcim(fileName, blob, item.mimeType, isVideo))
+          : item.dcimPath9x16 || (await this.writeBlobToDcim(fileName, blob, item.mimeType, isVideo));
       if (uri) {
         await Share.share({ title: 'VERLAN', url: uri });
         return;

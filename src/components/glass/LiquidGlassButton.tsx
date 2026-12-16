@@ -1,5 +1,5 @@
-import React, { useCallback } from 'react';
-import { Button } from 'glisse';
+import React, { useCallback, useEffect, useRef } from 'react';
+import { Glass } from 'glisse';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 
 export interface LiquidGlassButtonProps
@@ -7,16 +7,17 @@ export interface LiquidGlassButtonProps
   active?: boolean;
   tone?: 'yellow' | 'white' | 'red';
   size?: 'xs' | 'sm' | 'md' | 'icon';
+  radius?: number;
   haptic?: boolean;
   type?: 'button' | 'submit' | 'reset';
   children: React.ReactNode;
 }
 
 const SIZE_MAP: Record<NonNullable<LiquidGlassButtonProps['size']>, React.CSSProperties> = {
-  xs: { height: 28, padding: '0 10px', fontSize: 11.5, borderRadius: 999 },
-  sm: { height: 34, padding: '0 13px', fontSize: 12, borderRadius: 999 },
-  md: { height: 42, padding: '0 16px', fontSize: 13, borderRadius: 999 },
-  icon: { width: 38, height: 38, padding: 0, borderRadius: 999 },
+  xs: { height: 28, padding: '0 10px', fontSize: 11.5 },
+  sm: { height: 34, padding: '0 13px', fontSize: 12 },
+  md: { height: 42, padding: '0 16px', fontSize: 13 },
+  icon: { width: 38, height: 38, padding: 0 },
 };
 
 export async function triggerSubtleHaptic(heavy = false): Promise<void> {
@@ -37,20 +38,70 @@ export const LiquidGlassButton: React.FC<LiquidGlassButtonProps> = ({
   active = false,
   tone = 'yellow',
   size = 'sm',
+  radius = 999,
   haptic = true,
   type = 'button',
+  disabled = false,
   className = '',
   style,
   onClick,
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
   children,
   ...rest
 }) => {
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  const animatePress = useCallback((pressed: boolean) => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      const el = btnRef.current;
+      if (!el) return;
+      el.style.transform = pressed ? 'scale(0.93) translateY(-0.5px)' : 'scale(1) translateY(0)';
+    });
+  }, []);
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (!disabled) animatePress(true);
+      onPointerDown?.(e);
+    },
+    [animatePress, disabled, onPointerDown]
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      animatePress(false);
+      onPointerUp?.(e);
+    },
+    [animatePress, onPointerUp]
+  );
+
+  const handlePointerCancel = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      animatePress(false);
+      onPointerCancel?.(e);
+    },
+    [animatePress, onPointerCancel]
+  );
+
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (disabled) return;
       if (haptic) void triggerSubtleHaptic(false);
       onClick?.(e);
     },
-    [haptic, onClick]
+    [disabled, haptic, onClick]
   );
 
   const activeClass = active
@@ -63,28 +114,42 @@ export const LiquidGlassButton: React.FC<LiquidGlassButtonProps> = ({
 
   const glisseTint = active
     ? tone === 'red'
-      ? '#ff3b30'
+      ? 'rgba(255, 59, 48, 0.28)'
       : tone === 'white'
-      ? '#ffffff'
-      : '#f5c518'
+      ? 'rgba(255, 255, 255, 0.22)'
+      : 'rgba(245, 197, 24, 0.24)'
     : undefined;
 
   return (
-    <Button
+    <button
+      ref={btnRef}
       type={type}
-      variant="glass"
-      destructive={active && tone === 'red'}
-      tint={glisseTint}
-      size={size === 'md' ? 'lg' : size === 'sm' ? 'md' : 'sm'}
+      disabled={disabled}
       onClick={handleClick}
-      className={`ios-glass-btn ${activeClass} ${className}`.trim()}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onPointerLeave={() => animatePress(false)}
+      className={`verlan-glass-btn-host ${className}`.trim()}
       style={{
-        ...SIZE_MAP[size],
+        borderRadius: radius,
         ...style,
       }}
       {...rest}
     >
-      {children}
-    </Button>
+      <Glass
+        variant="clear"
+        interactive={!disabled}
+        tint={glisseTint}
+        className={`ios-glass-btn ${activeClass}`.trim()}
+        style={{
+          borderRadius: radius,
+          width: '100%',
+          ...SIZE_MAP[size],
+        }}
+      >
+        {children}
+      </Glass>
+    </button>
   );
 };

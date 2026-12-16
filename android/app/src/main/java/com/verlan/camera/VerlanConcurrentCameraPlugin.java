@@ -1,146 +1,107 @@
 package com.verlan.camera;
 
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
-import android.content.pm.PackageManager;
-import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
-import android.util.SizeF;
+import android.os.Environment;
+import android.os.PowerManager;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.view.WindowManager;
 
-import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import java.util.Set;
+import java.io.OutputStream;
 
 /**
- * Native Android Camera2 / CameraX Hardware Bridge for VERLAN.
- * Queries concurrent Rear + Front ISP stream capability (e.g., Nothing CMF Phone 2 Pro),
- * enumerates physical optical focal lengths (0.5x Ultra-Wide, 1x GN9 Main, 2x Optical Tele),
- * drives hardware Torch, and indexes saved DCIM/VERLAN media into Android MediaStore.
+ * VERLAN Native Android Camera2 / CameraX Hardware Bridge.
+ * Provides universal hardware capability & physical lens discovery, video encoder & HDR validation,
+ * hardware torch control, 65% window brightness control, thermal/memory telemetry,
+ * and Android MediaStore scoped storage persistence.
  */
 @CapacitorPlugin(name = "VerlanConcurrentCamera")
 public class VerlanConcurrentCameraPlugin extends Plugin {
 
+    private JSObject cachedHardwareProfile = null;
+    private boolean torchCurrentlyOn = false;
+
     @PluginMethod
     public void getHardwareProfile(PluginCall call) {
+        boolean forceRefresh = Boolean.TRUE.equals(call.getBoolean("forceRefresh", false));
+        if (cachedHardwareProfile != null && !forceRefresh) {
+            call.resolve(cachedHardwareProfile);
+            return;
+        }
+
         Context context = getContext();
-        JSObject result = new JSObject();
+        Activity activity = getActivity();
 
         String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER : "Android";
         String model = Build.MODEL != null ? Build.MODEL : "Universal Android";
         boolean isNothingCmf = manufacturer.toLowerCase().contains("nothing")
                 || model.toLowerCase().contains("cmf")
                 || model.toLowerCase().contains("a001")
-                || model.toLowerCase().contains("a015");
+                || model.toLowerCase().contains("a015")
+                || model.toLowerCase().contains("tetris");
 
-        boolean hasConcurrentFeature = false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            hasConcurrentFeature = context.getPackageManager()
-                    .hasSystemFeature(PackageManager.FEATURE_CAMERA_CONCURRENT);
-        }
+        JSObject camReport = CameraCapabilityService.discoverAllCameras(context);
+        JSObject encoderReport = VideoEncoderCapabilityService.inspectVideoEncoders();
+        boolean has10BitHevc = encoderReport.optBoolean("hardwareHevc10Bit", false);
+        JSObject hdrReport = HdrCapabilityService.inspectHdrSupport(context, activity, has10BitHevc);
 
-        JSArray concurrentPairsJson = new JSArray();
-        JSArray lensesJson = new JSArray();
-
-        CameraManager cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-        if (cameraManager != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                try {
-                    Set<Set<String>> concurrentSets = cameraManager.getConcurrentCameraIds();
-                    if (concurrentSets != null && !concurrentSets.isEmpty()) {
-                        hasConcurrentFeature = true;
-                        for (Set<String> pair : concurrentSets) {
-                            JSArray group = new JSArray();
-                            for (String id : pair) {
-                                group.put(id);
-                            }
-                            concurrentPairsJson.put(group);
-                        }
-                    }
-                } catch (CameraAccessException ignored) {
-                    // Device restricts concurrent query before permission grant
-                }
-            }
-
-            try {
-                String[] cameraIds = cameraManager.getCameraIdList();
-                for (String camId : cameraIds) {
-                    CameraCharacteristics chars = cameraManager.getCameraCharacteristics(camId);
-                    Integer lensFacing = chars.get(CameraCharacteristics.LENS_FACING);
-                    String facingStr = "back";
-                    if (lensFacing != null) {
-                        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
-                            facingStr = "front";
-                        } else if (lensFacing == CameraCharacteristics.LENS_FACING_EXTERNAL) {
-                            facingStr = "external";
-                        }
-                    }
-
-                    float[] focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-                    float focalMm = (focals != null && focals.length > 0) ? focals[0] : 4.7f;
-
-                    float[] apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
-                    float aperture = (apertures != null && apertures.length > 0) ? apertures[0] : 1.88f;
-
-                    SizeF sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
-                    float sensorWidthMm = (sensorSize != null && sensorSize.getWidth() > 0)
-                            ? sensorSize.getWidth()
-                            : 6.4f;
-
-                    // Compute 35mm full-frame equivalent focal length (36mm horizontal frame)
-                    float equiv35mm = Math.round((focalMm * 36.0f / sensorWidthMm) * 10.0f) / 10.0f;
-                    float opticalTier = equiv35mm <= 18.0f ? 0.5f : (equiv35mm >= 44.0f ? 2.0f : 1.0f);
-
-                    Float maxZoomObj = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
-                    float maxDigitalZoom = maxZoomObj != null ? maxZoomObj : 10.0f;
-
-                    Boolean flashAvail = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
-                    boolean hasFlash = flashAvail != null && flashAvail;
-
-                    JSObject lensObj = new JSObject();
-                    lensObj.put("cameraId", camId);
-                    lensObj.put("facing", facingStr);
-                    lensObj.put("focalLengthMm", focalMm);
-                    lensObj.put("aperture", aperture);
-                    lensObj.put("sensorWidthMm", sensorWidthMm);
-                    lensObj.put("equiv35mm", equiv35mm);
-                    lensObj.put("opticalZoomTier", opticalTier);
-                    lensObj.put("maxDigitalZoom", maxDigitalZoom);
-                    lensObj.put("hasFlash", hasFlash);
-                    lensesJson.put(lensObj);
-                }
-            } catch (CameraAccessException ignored) {
-                // Safe fallback
-            }
-        }
-
+        JSObject result = new JSObject();
         result.put("isNativeAndroid", true);
+        result.put("sdkInt", Build.VERSION.SDK_INT);
         result.put("manufacturer", manufacturer);
-        result.put("deviceModel", isNothingCmf ? "Nothing " + model : manufacturer + " " + model);
+        result.put("deviceModel", isNothingCmf && !model.toLowerCase().contains("nothing")
+                ? "Nothing " + model
+                : manufacturer + " " + model);
         result.put("isNothingCmf", isNothingCmf);
-        result.put("concurrentCameraSupported", hasConcurrentFeature);
-        result.put("concurrentCameraPairs", concurrentPairsJson);
-        result.put("physicalLenses", lensesJson);
+        result.put("concurrentCameraSupported", camReport.optBoolean("concurrentCameraSupported", false));
+        result.put("concurrentCameraPairs", camReport.opt("concurrentCameraPairs"));
+        result.put("availableCameraIds", camReport.opt("availableCameraIds"));
+        result.put("physicalCameraIds", camReport.opt("physicalCameraIds"));
+        result.put("physicalLenses", camReport.opt("physicalLenses"));
+        result.put("discoveryLatencyMs", camReport.optDouble("discoveryLatencyMs", 0.0));
+        result.put("videoEncoders", encoderReport);
+        result.put("hdrCapabilities", hdrReport);
 
+        cachedHardwareProfile = result;
         call.resolve(result);
     }
 
     @PluginMethod
     public void setTorch(PluginCall call) {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        String preferredId = call.getString("cameraId", null);
         Context context = getContext();
         CameraManager cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
         JSObject res = new JSObject();
 
         if (cameraManager != null) {
             try {
+                if (preferredId != null && !preferredId.isEmpty()) {
+                    CameraCharacteristics chars = cameraManager.getCameraCharacteristics(preferredId);
+                    if (Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                        cameraManager.setTorchMode(preferredId, enabled);
+                        torchCurrentlyOn = enabled;
+                        res.put("enabled", enabled);
+                        call.resolve(res);
+                        return;
+                    }
+                }
+
                 for (String camId : cameraManager.getCameraIdList()) {
                     CameraCharacteristics chars = cameraManager.getCameraCharacteristics(camId);
                     Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
@@ -149,18 +110,149 @@ public class VerlanConcurrentCameraPlugin extends Plugin {
                             && facing == CameraCharacteristics.LENS_FACING_BACK
                             && Boolean.TRUE.equals(hasFlash)) {
                         cameraManager.setTorchMode(camId, enabled);
+                        torchCurrentlyOn = enabled;
                         res.put("enabled", enabled);
                         call.resolve(res);
                         return;
                     }
                 }
             } catch (Exception ignored) {
-                // Camera stream currently holds exclusive torch session; WebRTC track constraint handles it
+                // Active camera session owns flash unit; WebRTC track torch constraint handles it
             }
         }
 
+        if (!enabled) {
+            torchCurrentlyOn = false;
+        }
         res.put("enabled", false);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setWindowBrightness(PluginCall call) {
+        float target = call.getFloat("brightness", 0.65f);
+        Activity activity = getActivity();
+        JSObject res = new JSObject();
+        if (activity == null) {
+            res.put("applied", false);
+            call.resolve(res);
+            return;
+        }
+
+        activity.runOnUiThread(() -> {
+            try {
+                WindowManager.LayoutParams lp = activity.getWindow().getAttributes();
+                lp.screenBrightness = (target < 0.0f)
+                        ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        : Math.max(0.05f, Math.min(1.0f, target));
+                activity.getWindow().setAttributes(lp);
+                res.put("applied", true);
+                res.put("brightness", lp.screenBrightness);
+            } catch (Exception e) {
+                res.put("applied", false);
+            }
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void getThermalAndMemoryState(PluginCall call) {
+        Context context = getContext();
+        JSObject res = new JSObject();
+
+        String thermalLabel = "nominal";
+        int thermalCode = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    thermalCode = pm.getCurrentThermalStatus();
+                    if (thermalCode >= PowerManager.THERMAL_STATUS_SEVERE) {
+                        thermalLabel = "severe";
+                    } else if (thermalCode == PowerManager.THERMAL_STATUS_MODERATE) {
+                        thermalLabel = "moderate";
+                    } else if (thermalCode == PowerManager.THERMAL_STATUS_LIGHT) {
+                        thermalLabel = "light";
+                    }
+                }
+            } catch (Exception ignored) {
+                // Safe default
+            }
+        }
+
+        double availRamMb = 0;
+        boolean lowMemory = false;
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                availRamMb = Math.round((mi.availMem / (1024.0 * 1024.0)) * 10.0) / 10.0;
+                lowMemory = mi.lowMemory;
+            }
+        } catch (Exception ignored) {
+            // Safe default
+        }
+
+        res.put("thermalStatus", thermalLabel);
+        res.put("thermalCode", thermalCode);
+        res.put("availableRamMb", availRamMb);
+        res.put("lowMemory", lowMemory);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void saveToMediaStore(PluginCall call) {
+        String fileName = call.getString("fileName");
+        String base64Data = call.getString("base64Data");
+        String mimeType = call.getString("mimeType", "image/jpeg");
+        boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
+
+        JSObject res = new JSObject();
+        if (fileName == null || base64Data == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            res.put("saved", false);
+            call.resolve(res);
+            return;
+        }
+
+        try {
+            byte[] rawBytes = Base64.decode(base64Data, Base64.DEFAULT);
+            ContentResolver resolver = getContext().getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/VERLAN");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri collection = isVideo
+                    ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+
+            Uri itemUri = resolver.insert(collection, values);
+            if (itemUri == null) {
+                res.put("saved", false);
+                call.resolve(res);
+                return;
+            }
+
+            try (OutputStream os = resolver.openOutputStream(itemUri)) {
+                if (os != null) {
+                    os.write(rawBytes);
+                    os.flush();
+                }
+            }
+
+            ContentValues finishValues = new ContentValues();
+            finishValues.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(itemUri, finishValues, null, null);
+
+            res.put("saved", true);
+            res.put("uri", itemUri.toString());
+            call.resolve(res);
+        } catch (Exception e) {
+            res.put("saved", false);
+            call.resolve(res);
+        }
     }
 
     @PluginMethod
@@ -196,5 +288,27 @@ public class VerlanConcurrentCameraPlugin extends Plugin {
                     call.resolve(done);
                 }
         );
+    }
+
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        // Guarantee torch is never stranded ON if the app leaves the foreground
+        if (torchCurrentlyOn) {
+            try {
+                CameraManager cm = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+                if (cm != null) {
+                    for (String id : cm.getCameraIdList()) {
+                        CameraCharacteristics chars = cm.getCameraCharacteristics(id);
+                        if (Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                            cm.setTorchMode(id, false);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Ignore
+            }
+            torchCurrentlyOn = false;
+        }
     }
 }

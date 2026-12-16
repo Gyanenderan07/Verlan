@@ -1,21 +1,55 @@
 export {
   VerlanConcurrentCamera,
   queryHardwareCameraProfile,
+  readCachedHardwareProfile,
 } from './NativeConcurrentCamera';
 export type {
+  LensCategory,
   NativePhysicalLens,
+  NativeVideoEncoderReport,
+  HdrPipelineMode,
+  NativeHdrCapabilitiesReport,
   NativeHardwareProfile,
+  ThermalMemorySnapshot,
   VerlanConcurrentCameraPlugin,
 } from './NativeConcurrentCamera';
 
 export {
+  computeEquivalentFocalMm,
+  resolveRearOpticalStops,
+  resolveActivePhysicalLens,
+  buildZoomRulerScale,
+  validateVideoConfigMatrix,
+  resolvePhotoQualityOptions,
+} from './PhysicalLensResolver';
+export type {
+  VerifiedLensStop,
+  ZoomRulerScaleConfig,
+  ResolvedZoomTarget,
+  ValidatedVideoMatrix,
+  PhotoResolutionOption,
+} from './PhysicalLensResolver';
+
+export {
+  HdrCapabilityService,
+  HdrVideoEffect,
+  HdrPostProcessor,
+  DEFAULT_ADAPTIVE_HDR_PARAMS,
+} from './HdrServices';
+export type { HdrRuntimeStatus, AdaptiveHdrParams } from './HdrServices';
+
+export { CameraPerformanceMonitor } from './CameraPerformanceMonitor';
+export type {
+  PerformanceMetricsSnapshot,
+  HardwareDiagnosticsReport,
+} from './CameraPerformanceMonitor';
+
+export {
   LensManager,
-  BASE_LENS_STOPS,
   DEFAULT_DETECTED_CAPABILITIES,
 } from './LensManager';
 export type {
   OpticalZoomStop,
-  LensOption,
   FlashMode,
   EnumeratedCameras,
   DetectedCameraCapabilities,

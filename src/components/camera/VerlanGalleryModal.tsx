@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Download, Film, Image as ImageIcon, Share2, Trash2 } from 'lucide-react';
+import { ArrowLeft, Download, Film, Image as ImageIcon, Maximize2, Share2, Trash2, X } from 'lucide-react';
 import { LiquidGlassButton, LiquidGlassSurface } from '../glass';
 import type { VerlanMediaItem } from '../../engine/camera';
 
 export interface VerlanGalleryModalProps {
   open: boolean;
   items: VerlanMediaItem[];
+  expandedPreview: boolean;
+  onExpandedPreviewChange: (expanded: boolean) => void;
   onClose: () => void;
   onShare: (item: VerlanMediaItem, aspect: '9x16' | '16x9') => Promise<void>;
   onSaveToPhone: (item: VerlanMediaItem, aspect: '9x16' | '16x9' | 'both') => Promise<void>;
@@ -15,6 +17,8 @@ export interface VerlanGalleryModalProps {
 export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
   open,
   items,
+  expandedPreview,
+  onExpandedPreviewChange,
   onClose,
   onShare,
   onSaveToPhone,
@@ -32,9 +36,9 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
   const current = items[index] || null;
 
   const [labelA, labelB] = useMemo(() => {
-    if (!current) return ['Main', 'Second'];
+    if (!current) return ['Portrait', 'Landscape'];
     const parts = current.aspectLabel.split('+').map((s) => s.trim());
-    return [parts[0] || 'Main', parts[1] || 'Second'];
+    return [parts[0] || 'Portrait', parts[1] || 'Landscape'];
   }, [current]);
 
   const url9 = useMemo(() => {
@@ -59,6 +63,53 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
   const show9 = Boolean(url9 && (tab === 'both' || tab === '9x16' || !url16));
   const show16 = Boolean(url16 && (tab === 'both' || tab === '16x9' || !url9));
 
+  // Individual Fullscreen Media Preview Layer (Closed first on Android Back before closing Gallery!)
+  if (expandedPreview && current) {
+    const activeUrl = tab === '16x9' && url16 ? url16 : url9 || url16;
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 86,
+          background: '#000000',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          padding: 'max(14px, var(--safe-top)) 14px max(14px, var(--safe-bottom))',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <LiquidGlassButton size="sm" onClick={() => onExpandedPreviewChange(false)}>
+            <ArrowLeft size={15} />
+            <span>Back</span>
+          </LiquidGlassButton>
+          <LiquidGlassButton size="icon" onClick={() => onExpandedPreviewChange(false)} aria-label="Close Preview">
+            <X size={18} />
+          </LiquidGlassButton>
+        </div>
+
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          {current.type === 'photo' ? (
+            <img
+              src={activeUrl}
+              alt="Preview"
+              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+            />
+          ) : (
+            <video
+              src={activeUrl}
+              controls
+              autoPlay
+              playsInline
+              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       style={{
@@ -74,19 +125,16 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
         padding: 'max(14px, var(--safe-top)) 14px max(14px, var(--safe-bottom))',
       }}
     >
-      {/* Top Row with Back to Camera Button */}
+      {/* Top Row: Back Button + Title + Preserved Gallery X Button */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <button
-          type="button"
-          className="verlan-opt-btn"
-          style={{ padding: '0 14px', height: 38 }}
-          onClick={onClose}
-        >
-          <ArrowLeft size={16} />
+        <LiquidGlassButton size="sm" onClick={onClose}>
+          <ArrowLeft size={15} />
           <span>Camera</span>
-        </button>
+        </LiquidGlassButton>
         <span style={{ fontSize: 17, fontWeight: 800 }}>Gallery</span>
-        <div style={{ width: 84 }} />
+        <LiquidGlassButton size="icon" onClick={onClose} aria-label="Close Gallery">
+          <X size={18} />
+        </LiquidGlassButton>
       </div>
 
       {!current ? (
@@ -153,7 +201,7 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                   position: 'relative',
                   maxHeight: tab === 'both' && url16 ? '48dvh' : '58dvh',
                   maxWidth: tab === 'both' && url16 ? '46vw' : '90vw',
-                  aspectRatio: labelA.replace(':', ' / '),
+                  aspectRatio: labelA.includes(':') ? labelA.replace(':', ' / ') : '9 / 16',
                   borderRadius: 16,
                   overflow: 'hidden',
                   border: '1px solid rgba(255,255,255,0.22)',
@@ -164,7 +212,17 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                   <img
                     src={url9}
                     alt={labelA}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    onClick={() => {
+                      setTab('9x16');
+                      onExpandedPreviewChange(true);
+                    }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      display: 'block',
+                      cursor: 'pointer',
+                    }}
                   />
                 ) : (
                   <video
@@ -193,7 +251,7 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                   position: 'relative',
                   maxHeight: tab === 'both' && url9 ? '48dvh' : '58dvh',
                   width: tab === 'both' && url9 ? 'min(48vw, 310px)' : 'min(92vw, 540px)',
-                  aspectRatio: labelB.replace(':', ' / '),
+                  aspectRatio: labelB.includes(':') ? labelB.replace(':', ' / ') : '16 / 9',
                   borderRadius: 16,
                   overflow: 'hidden',
                   border: '1px solid rgba(245, 197, 24, 0.5)',
@@ -204,7 +262,17 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                   <img
                     src={url16}
                     alt={labelB}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    onClick={() => {
+                      setTab('16x9');
+                      onExpandedPreviewChange(true);
+                    }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      display: 'block',
+                      cursor: 'pointer',
+                    }}
                   />
                 ) : (
                   <video
@@ -229,8 +297,9 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
             style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 13, fontWeight: 700 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700 }}>
                 {current.presetName} · {current.lensLabel}
+                {current.hdrMode && current.hdrMode !== 'SDR' ? ` · ${current.hdrMode}` : ''}
               </span>
               <span style={{ fontSize: 11, fontWeight: 700, color: '#f5c518' }}>
                 {current.aspectLabel}
@@ -260,6 +329,14 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
               >
                 <Share2 size={15} />
                 <span>Share</span>
+              </LiquidGlassButton>
+
+              <LiquidGlassButton
+                size="md"
+                onClick={() => onExpandedPreviewChange(true)}
+                aria-label="Expand Preview"
+              >
+                <Maximize2 size={15} />
               </LiquidGlassButton>
 
               <LiquidGlassButton
