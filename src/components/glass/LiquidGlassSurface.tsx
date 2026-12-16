@@ -12,14 +12,16 @@ export interface LiquidGlassSurfaceProps extends React.HTMLAttributes<HTMLDivEle
 export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
   sheet = false,
   interactive = false,
-  radius = 999,
+  radius,
   padding,
   className = '',
   style,
   children,
   ...rest
 }) => {
-  const resolvedRadius = typeof radius === 'number' ? `${radius}px` : radius;
+  const effectiveRadius = radius !== undefined ? radius : sheet ? 24 : 999;
+  const resolvedRadius =
+    typeof effectiveRadius === 'number' ? `${effectiveRadius}px` : effectiveRadius;
   const resolvedPadding =
     padding === undefined ? undefined : typeof padding === 'number' ? `${padding}px` : padding;
 

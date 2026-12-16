@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Film, Image as ImageIcon, Share2, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Download, Film, Image as ImageIcon, Share2, Trash2 } from 'lucide-react';
 import { LiquidGlassButton, LiquidGlassSurface } from '../glass';
 import type { VerlanMediaItem } from '../../engine/camera';
 
@@ -30,6 +30,12 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
   }, [items.length, index]);
 
   const current = items[index] || null;
+
+  const [labelA, labelB] = useMemo(() => {
+    if (!current) return ['Main', 'Second'];
+    const parts = current.aspectLabel.split('+').map((s) => s.trim());
+    return [parts[0] || 'Main', parts[1] || 'Second'];
+  }, [current]);
 
   const url9 = useMemo(() => {
     if (!open || !current?.blob9x16) return '';
@@ -68,12 +74,19 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
         padding: 'max(14px, var(--safe-top)) 14px max(14px, var(--safe-bottom))',
       }}
     >
-      {/* Top Row */}
+      {/* Top Row with Back to Camera Button */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span style={{ fontSize: 18, fontWeight: 800 }}>Gallery</span>
-        <LiquidGlassButton size="icon" onClick={onClose} aria-label="Close">
-          <X size={18} />
-        </LiquidGlassButton>
+        <button
+          type="button"
+          className="verlan-opt-btn"
+          style={{ padding: '0 14px', height: 38 }}
+          onClick={onClose}
+        >
+          <ArrowLeft size={16} />
+          <span>Camera</span>
+        </button>
+        <span style={{ fontSize: 17, fontWeight: 800 }}>Gallery</span>
+        <div style={{ width: 84 }} />
       </div>
 
       {!current ? (
@@ -88,21 +101,36 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
             fontWeight: 700,
           }}
         >
-          Empty
+          No Captures Yet
         </div>
       ) : (
         <>
           {current.dualOutput && url9 && url16 && (
             <div style={{ display: 'flex', justifyContent: 'center', gap: 8, margin: '8px 0' }}>
-              <LiquidGlassButton size="xs" active={tab === 'both'} onClick={() => setTab('both')}>
+              <button
+                type="button"
+                className={`verlan-opt-btn${tab === 'both' ? ' verlan-opt-btn--active' : ''}`}
+                style={{ padding: '0 14px', height: 32, fontSize: 12 }}
+                onClick={() => setTab('both')}
+              >
                 Both
-              </LiquidGlassButton>
-              <LiquidGlassButton size="xs" active={tab === '9x16'} onClick={() => setTab('9x16')}>
-                9:16
-              </LiquidGlassButton>
-              <LiquidGlassButton size="xs" active={tab === '16x9'} onClick={() => setTab('16x9')}>
-                16:9
-              </LiquidGlassButton>
+              </button>
+              <button
+                type="button"
+                className={`verlan-opt-btn${tab === '9x16' ? ' verlan-opt-btn--active' : ''}`}
+                style={{ padding: '0 14px', height: 32, fontSize: 12 }}
+                onClick={() => setTab('9x16')}
+              >
+                {labelA}
+              </button>
+              <button
+                type="button"
+                className={`verlan-opt-btn${tab === '16x9' ? ' verlan-opt-btn--active' : ''}`}
+                style={{ padding: '0 14px', height: 32, fontSize: 12 }}
+                onClick={() => setTab('16x9')}
+              >
+                {labelB}
+              </button>
             </div>
           )}
 
@@ -123,9 +151,9 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
               <div
                 style={{
                   position: 'relative',
-                  height: tab === 'both' && url16 ? '54%' : '90%',
-                  maxHeight: '58dvh',
-                  aspectRatio: '9 / 16',
+                  maxHeight: tab === 'both' && url16 ? '48dvh' : '58dvh',
+                  maxWidth: tab === 'both' && url16 ? '46vw' : '90vw',
+                  aspectRatio: labelA.replace(':', ' / '),
                   borderRadius: 16,
                   overflow: 'hidden',
                   border: '1px solid rgba(255,255,255,0.22)',
@@ -135,8 +163,8 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                 {current.type === 'photo' ? (
                   <img
                     src={url9}
-                    alt="9:16"
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    alt={labelA}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                   />
                 ) : (
                   <video
@@ -152,10 +180,10 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                       }
                     }}
                     onPause={() => v16Ref.current?.pause()}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                   />
                 )}
-                <span className="verlan-guide-tag">9:16</span>
+                <span className="verlan-guide-tag">{labelA}</span>
               </div>
             )}
 
@@ -163,8 +191,9 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
               <div
                 style={{
                   position: 'relative',
-                  width: tab === 'both' && url9 ? 'min(48vw, 320px)' : 'min(92vw, 540px)',
-                  aspectRatio: '16 / 9',
+                  maxHeight: tab === 'both' && url9 ? '48dvh' : '58dvh',
+                  width: tab === 'both' && url9 ? 'min(48vw, 310px)' : 'min(92vw, 540px)',
+                  aspectRatio: labelB.replace(':', ' / '),
                   borderRadius: 16,
                   overflow: 'hidden',
                   border: '1px solid rgba(245, 197, 24, 0.5)',
@@ -174,8 +203,8 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                 {current.type === 'photo' ? (
                   <img
                     src={url16}
-                    alt="16:9"
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    alt={labelB}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                   />
                 ) : (
                   <video
@@ -185,10 +214,10 @@ export const VerlanGalleryModal: React.FC<VerlanGalleryModalProps> = ({
                     muted={tab === 'both' && Boolean(url9)}
                     playsInline
                     loop
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                   />
                 )}
-                <span className="verlan-guide-tag verlan-guide-tag--yellow">16:9</span>
+                <span className="verlan-guide-tag verlan-guide-tag--yellow">{labelB}</span>
               </div>
             )}
           </div>

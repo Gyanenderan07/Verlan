@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SegmentedControl } from 'glisse';
+import { App as CapApp } from '@capacitor/app';
 import {
   ArrowUpDown,
   Camera,
+  Flashlight,
   Image as ImageIcon,
   Layers,
   Pause,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   Settings,
   Sun,
+  Timer,
   Video,
   Zap,
   ZapOff,
@@ -19,12 +21,15 @@ import { SettingsSheet } from './components/camera/SettingsSheet';
 import { NothingPresetsSheet } from './components/camera/NothingPresetsSheet';
 import { VerlanGalleryModal } from './components/camera/VerlanGalleryModal';
 import {
+  CameraAspectRatio,
+  DEFAULT_DETECTED_CAPABILITIES,
   DualCamController,
   DualCamEngineState,
   DualViewMode,
+  FlashMode,
   GridOverlayMode,
-  OpticalZoomStop,
   VerlanMediaItem,
+  getAspectDimensions,
 } from './engine/camera';
 import {
   NothingCameraPreset,
@@ -33,12 +38,32 @@ import {
   loadSavedCustomPresets,
 } from './engine/presets';
 
-const LENSES: OpticalZoomStop[] = [0.5, 1, 2];
+const ASPECT_CYCLE: CameraAspectRatio[] = ['9:16', '3:4', '1:1', '4:3', '16:9'];
+
+const FLASH_LABELS: Record<FlashMode, string> = {
+  off: 'Off',
+  capture: 'Capture',
+  always: 'Always',
+  auto: 'Auto',
+};
+
+function nextAspect(cur: CameraAspectRatio): CameraAspectRatio {
+  return ASPECT_CYCLE[(ASPECT_CYCLE.indexOf(cur) + 1) % ASPECT_CYCLE.length];
+}
 
 function fmtTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function computePipSize(aspect: CameraAspectRatio, scale: number): { w: number; h: number } {
+  const baseShort = 96 * scale;
+  const { numericRatio } = getAspectDimensions(aspect, 100);
+  if (numericRatio >= 1) {
+    return { w: Math.round(baseShort * numericRatio), h: Math.round(baseShort) };
+  }
+  return { w: Math.round(baseShort), h: Math.round(baseShort / numericRatio) };
 }
 
 export const App: React.FC = () => {
@@ -48,8 +73,8 @@ export const App: React.FC = () => {
 
   const controllerRef = useRef<DualCamController | null>(null);
   const viewfinderRef = useRef<HTMLDivElement | null>(null);
-  const canvas9x16Ref = useRef<HTMLCanvasElement | null>(null);
-  const canvas16x9Ref = useRef<HTMLCanvasElement | null>(null);
+  const primaryCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const secondaryCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pipHostRef = useRef<HTMLDivElement | null>(null);
   const mainHostRef = useRef<HTMLDivElement | null>(null);
   const splitTopRef = useRef<HTMLDivElement | null>(null);
@@ -64,9 +89,17 @@ export const App: React.FC = () => {
     captureMode: 'photo',
     dualEnabled: true,
     dualViewMode: 'unified',
-    singleAspect: '9:16',
-    qualityPreset: '1080p60',
+    primaryAspect: '9:16',
+    secondaryAspect: '16:9',
+    videoResolution: '1080p',
+    videoFps: 60,
+    photoQuality: '12MP',
+    photoTimer: 0,
+    countdownRemaining: 0,
+    hdrEnabled: false,
     activeLensStop: 1,
+    continuousZoom: 1,
+    pipZoom: 1,
     flashMode: 'off',
     ev: 0,
     naturalColor: true,
@@ -75,6 +108,8 @@ export const App: React.FC = () => {
     recording: false,
     paused: false,
     recordingSeconds: 0,
+    sceneLuminance: 0.5,
+    capabilities: { ...DEFAULT_DETECTED_CAPABILITIES },
   });
 
   const [gallery, setGallery] = useState<VerlanMediaItem[]>([]);
@@ -83,25 +118,47 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [zoomSliderOpen, setZoomSliderOpen] = useState(false);
   const [flashBlink, setFlashBlink] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Swap state for PiP (false = 9:16 main / 16:9 PiP) and Split (false = 16:9 top / 9:16 bottom)
-  const [swappedAspects, setSwappedAspects] = useState(false);
+  // Swaps which canvas occupies Main vs PiP (or Top vs Bottom in Split)
+  const [swappedViews, setSwappedViews] = useState(false);
 
-  // Draggable PiP position (normalized inside viewfinder)
-  const [pipPos, setPipPos] = useState({ x: 14, y: 56 });
-  const dragRef = useRef<{
-    active: boolean;
-    id: number;
-    sx: number;
-    sy: number;
-    ox: number;
-    oy: number;
+  // PiP free drag position & pinch-to-zoom state
+  const [pipPos, setPipPos] = useState({ x: 14, y: 54 });
+  const [pipScale, setPipScale] = useState(1.0);
+
+  const pipTouchRef = useRef<{
+    mode: 'none' | 'drag' | 'pinch';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
     moved: boolean;
-  }>({ active: false, id: -1, sx: 0, sy: 0, ox: 14, oy: 56, moved: false });
+    startDist: number;
+    startPipZoom: number;
+    startPipScale: number;
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    origX: 14,
+    origY: 54,
+    moved: false,
+    startDist: 0,
+    startPipZoom: 1,
+    startPipScale: 1,
+  });
 
-  // Tap-to-focus yellow reticle & vertical sun EV slider (fades after 2.5s inactivity)
+  // Main viewfinder two-finger pinch-to-zoom ref
+  const mainPinchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+  }>({ active: false, startDist: 0, startZoom: 1 });
+
+  // Tap-to-focus yellow reticle & vertical sun EV slider
   const [focus, setFocus] = useState<{ x: number; y: number; show: boolean }>({
     x: 50,
     y: 50,
@@ -113,7 +170,7 @@ export const App: React.FC = () => {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 1800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 1900);
   }, []);
 
   const resetFocusFadeTimer = useCallback(() => {
@@ -123,6 +180,63 @@ export const App: React.FC = () => {
     }, 2500);
   }, []);
 
+  // Keep live modal ref for Android Hardware Back Button & History Popstate Guard
+  const modalRef = useRef({ galleryOpen: false, presetsOpen: false, settingsOpen: false });
+  useEffect(() => {
+    modalRef.current = { galleryOpen, presetsOpen, settingsOpen };
+  }, [galleryOpen, presetsOpen, settingsOpen]);
+
+  // Push browser history guard whenever a modal/sheet opens so back gesture closes modal first
+  useEffect(() => {
+    const anyOpen = galleryOpen || presetsOpen || settingsOpen;
+    if (!anyOpen) return;
+
+    window.history.pushState({ verlanModal: true }, '');
+    const onPopState = () => {
+      if (modalRef.current.galleryOpen) {
+        setGalleryOpen(false);
+      } else if (modalRef.current.presetsOpen) {
+        setPresetsOpen(false);
+      } else if (modalRef.current.settingsOpen) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [galleryOpen, presetsOpen, settingsOpen]);
+
+  // Native Capacitor Android Back Button Listener (@capacitor/app)
+  useEffect(() => {
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    let active = true;
+
+    CapApp.addListener('backButton', () => {
+      if (modalRef.current.galleryOpen) {
+        setGalleryOpen(false);
+        return;
+      }
+      if (modalRef.current.presetsOpen) {
+        setPresetsOpen(false);
+        return;
+      }
+      if (modalRef.current.settingsOpen) {
+        setSettingsOpen(false);
+        return;
+      }
+      void CapApp.minimizeApp();
+    })
+      .then((h) => {
+        if (active) listenerHandle = h;
+        else void h.remove();
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+      if (listenerHandle) void listenerHandle.remove();
+    };
+  }, []);
+
   // Mount controller & pre-allocated WebGL2 canvases once
   useEffect(() => {
     const ctrl = new DualCamController();
@@ -130,18 +244,23 @@ export const App: React.FC = () => {
 
     ctrl.bindCallbacks({
       onStateChange: setState,
+      onNotice: showToast,
       onShutterFlash: () => {
         setFlashBlink(true);
         window.setTimeout(() => setFlashBlink(false), 200);
       },
       onMediaSaved: (item) => {
         setGallery((prev) => [item, ...prev]);
-        showToast(item.dualOutput ? 'Saved 9:16 + 16:9' : `Saved ${item.aspectLabel}`);
+        showToast(`Saved ${item.aspectLabel}`);
       },
     });
 
-    if (canvas9x16Ref.current && canvas16x9Ref.current) {
-      void ctrl.mount(canvas9x16Ref.current, canvas16x9Ref.current, signaturePresets[0].lut);
+    if (primaryCanvasRef.current && secondaryCanvasRef.current) {
+      void ctrl.mount(
+        primaryCanvasRef.current,
+        secondaryCanvasRef.current,
+        signaturePresets[0].lut
+      );
     }
 
     void ctrl.storageManager.listCaptures().then(setGallery);
@@ -156,64 +275,91 @@ export const App: React.FC = () => {
     };
   }, [signaturePresets, showToast]);
 
-  // Reparent the exact same pre-allocated WebGL2 canvases into the active viewfinder slot
-  // (zero canvas re-creation, zero WebGL context loss, zero copy overhead!)
+  // Reparent pre-allocated WebGL2 canvases into active viewfinder slots with accurate aspect framing
   useEffect(() => {
-    const c9 = canvas9x16Ref.current;
-    const c16 = canvas16x9Ref.current;
-    if (!c9 || !c16) return;
+    const c1 = primaryCanvasRef.current;
+    const c2 = secondaryCanvasRef.current;
+    if (!c1 || !c2) return;
 
-    const resetCanvasClass = (el: HTMLCanvasElement, visible: boolean) => {
-      el.className = `verlan-canvas${state.switchingCamera ? ' verlan-canvas--switching' : ''}${
-        visible ? '' : ' verlan-canvas--hidden'
-      }`;
+    const applyStyle = (
+      el: HTMLCanvasElement,
+      visible: boolean,
+      aspect: CameraAspectRatio,
+      framedInMainStage: boolean
+    ) => {
+      if (!visible) {
+        el.className = 'verlan-canvas verlan-canvas--hidden';
+        el.style.aspectRatio = '';
+        return;
+      }
+      const isFullBleed9x16 = aspect === '9:16' && framedInMainStage;
+      el.className = `verlan-canvas${
+        framedInMainStage && !isFullBleed9x16 ? ' verlan-canvas--framed' : ''
+      }${state.switchingCamera ? ' verlan-canvas--switching' : ''}`;
+      el.style.aspectRatio =
+        framedInMainStage && !isFullBleed9x16 ? aspect.replace(':', ' / ') : '';
     };
 
     if (!state.dualEnabled) {
       const host = mainHostRef.current;
       if (host) {
-        if (c9.parentElement !== host) host.appendChild(c9);
-        if (c16.parentElement !== host) host.appendChild(c16);
+        if (c1.parentElement !== host) host.appendChild(c1);
+        if (c2.parentElement !== host) host.appendChild(c2);
       }
-      resetCanvasClass(c9, state.singleAspect === '9:16');
-      resetCanvasClass(c16, state.singleAspect === '16:9');
+      applyStyle(c1, true, state.primaryAspect, true);
+      applyStyle(c2, false, state.secondaryAspect, false);
       return;
     }
 
     if (state.dualViewMode === 'unified') {
       const host = mainHostRef.current;
       if (host) {
-        if (c9.parentElement !== host) host.appendChild(c9);
-        if (c16.parentElement !== host) host.appendChild(c16);
+        if (c1.parentElement !== host) host.appendChild(c1);
+        if (c2.parentElement !== host) host.appendChild(c2);
       }
-      resetCanvasClass(c9, true);
-      resetCanvasClass(c16, false);
+      // Show full-bleed live feed in Unified mode with dynamic aspect guide boxes overlaid
+      c1.className = `verlan-canvas${state.switchingCamera ? ' verlan-canvas--switching' : ''}`;
+      c1.style.aspectRatio = '';
+      applyStyle(c2, false, state.secondaryAspect, false);
       return;
     }
 
     if (state.dualViewMode === 'pip') {
       const mainHost = mainHostRef.current;
       const pipHost = pipHostRef.current;
-      const primary = swappedAspects ? c16 : c9;
-      const secondary = swappedAspects ? c9 : c16;
-      if (mainHost && primary.parentElement !== mainHost) mainHost.appendChild(primary);
-      if (pipHost && secondary.parentElement !== pipHost) pipHost.appendChild(secondary);
-      resetCanvasClass(primary, true);
-      resetCanvasClass(secondary, true);
+      const bgCanvas = swappedViews ? c2 : c1;
+      const fgCanvas = swappedViews ? c1 : c2;
+      const bgAspect = swappedViews ? state.secondaryAspect : state.primaryAspect;
+      const fgAspect = swappedViews ? state.primaryAspect : state.secondaryAspect;
+
+      if (mainHost && bgCanvas.parentElement !== mainHost) mainHost.appendChild(bgCanvas);
+      if (pipHost && fgCanvas.parentElement !== pipHost) pipHost.appendChild(fgCanvas);
+      applyStyle(bgCanvas, true, bgAspect, true);
+      applyStyle(fgCanvas, true, fgAspect, false);
       return;
     }
 
     if (state.dualViewMode === 'split') {
       const topHost = splitTopRef.current;
       const botHost = splitBotRef.current;
-      const topCanvas = swappedAspects ? c9 : c16;
-      const botCanvas = swappedAspects ? c16 : c9;
+      const topCanvas = swappedViews ? c1 : c2;
+      const botCanvas = swappedViews ? c2 : c1;
+      const topAspect = swappedViews ? state.primaryAspect : state.secondaryAspect;
+      const botAspect = swappedViews ? state.secondaryAspect : state.primaryAspect;
+
       if (topHost && topCanvas.parentElement !== topHost) topHost.appendChild(topCanvas);
       if (botHost && botCanvas.parentElement !== botHost) botHost.appendChild(botCanvas);
-      resetCanvasClass(topCanvas, true);
-      resetCanvasClass(botCanvas, true);
+      applyStyle(topCanvas, true, topAspect, true);
+      applyStyle(botCanvas, true, botAspect, true);
     }
-  }, [state.dualEnabled, state.dualViewMode, state.singleAspect, state.switchingCamera, swappedAspects]);
+  }, [
+    state.dualEnabled,
+    state.dualViewMode,
+    state.primaryAspect,
+    state.secondaryAspect,
+    state.switchingCamera,
+    swappedViews,
+  ]);
 
   // Gallery thumbnail URL with immediate revoke cleanup
   useEffect(() => {
@@ -228,8 +374,174 @@ export const App: React.FC = () => {
     return () => URL.revokeObjectURL(url);
   }, [gallery]);
 
-  // Viewfinder tap-to-focus + sun EV slider
+  // Active PiP window dimensions based on PiP aspect ratio + pinch scale
+  const activePipAspect = swappedViews ? state.primaryAspect : state.secondaryAspect;
+  const { w: pipWidth, h: pipHeight } = computePipSize(activePipAspect, pipScale);
+
+  const clampPipCoords = useCallback(
+    (rawX: number, rawY: number, w: number, h: number) => {
+      const box = viewfinderRef.current;
+      if (!box) return { x: rawX, y: rawY };
+      const bounds = box.getBoundingClientRect();
+      return {
+        x: Math.max(6, Math.min(Math.max(6, bounds.width - w - 6), rawX)),
+        y: Math.max(46, Math.min(Math.max(46, bounds.height - h - 8), rawY)),
+      };
+    },
+    []
+  );
+
+  // PiP Multi-Touch Drag + Pinch-to-Zoom Handlers
+  const handlePipTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.touches.length >= 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pipTouchRef.current = {
+        ...pipTouchRef.current,
+        mode: 'pinch',
+        moved: true,
+        startDist: Math.max(12, Math.hypot(dx, dy)),
+        startPipZoom: state.pipZoom,
+        startPipScale: pipScale,
+      };
+      return;
+    }
+    if (e.touches.length === 1) {
+      pipTouchRef.current = {
+        mode: 'drag',
+        startX: e.touches[0].clientX,
+        startY: e.touches[0].clientY,
+        origX: pipPos.x,
+        origY: pipPos.y,
+        moved: false,
+        startDist: 0,
+        startPipZoom: state.pipZoom,
+        startPipScale: pipScale,
+      };
+    }
+  };
+
+  const handlePipTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const t = pipTouchRef.current;
+    if (e.touches.length >= 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.max(12, Math.hypot(dx, dy));
+      if (t.mode !== 'pinch') {
+        t.mode = 'pinch';
+        t.moved = true;
+        t.startDist = dist;
+        t.startPipZoom = state.pipZoom;
+        t.startPipScale = pipScale;
+        return;
+      }
+      const ratio = dist / t.startDist;
+      const nextZoom = Math.max(1.0, Math.min(8.0, t.startPipZoom * ratio));
+      const nextScale = Math.max(0.8, Math.min(1.55, t.startPipScale * Math.pow(ratio, 0.35)));
+      controllerRef.current?.setPipZoom(nextZoom);
+      setPipScale(nextScale);
+      const sz = computePipSize(activePipAspect, nextScale);
+      setPipPos((prev) => clampPipCoords(prev.x, prev.y, sz.w, sz.h));
+      return;
+    }
+
+    if (t.mode === 'drag' && e.touches.length === 1) {
+      const dx = e.touches[0].clientX - t.startX;
+      const dy = e.touches[0].clientY - t.startY;
+      if (Math.hypot(dx, dy) > 6) t.moved = true;
+      setPipPos(clampPipCoords(t.origX + dx, t.origY + dy, pipWidth, pipHeight));
+    }
+  };
+
+  const handlePipTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const t = pipTouchRef.current;
+    if (e.touches.length === 0) {
+      if (t.mode === 'drag' && !t.moved) {
+        void triggerSubtleHaptic(false);
+        setSwappedViews((v) => !v);
+      }
+      t.mode = 'none';
+    }
+  };
+
+  // Mouse fallback for desktop testing of PiP drag
+  const mouseDragRef = useRef<{ active: boolean; sx: number; sy: number; ox: number; oy: number; moved: boolean }>({
+    active: false,
+    sx: 0,
+    sy: 0,
+    ox: 0,
+    oy: 0,
+    moved: false,
+  });
+
+  const handlePipMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    mouseDragRef.current = {
+      active: true,
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: pipPos.x,
+      oy: pipPos.y,
+      moved: false,
+    };
+    const onMove = (ev: MouseEvent) => {
+      const d = mouseDragRef.current;
+      if (!d.active) return;
+      const dx = ev.clientX - d.sx;
+      const dy = ev.clientY - d.sy;
+      if (Math.hypot(dx, dy) > 5) d.moved = true;
+      setPipPos(clampPipCoords(d.ox + dx, d.oy + dy, pipWidth, pipHeight));
+    };
+    const onUp = () => {
+      const d = mouseDragRef.current;
+      d.active = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!d.moved) {
+        setSwappedViews((v) => !v);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // Main Viewfinder Pinch-to-Zoom (up to device maxZoom 10x–20x) + Tap-to-Focus
+  const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length >= 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      mainPinchRef.current = {
+        active: true,
+        startDist: Math.max(12, Math.hypot(dx, dy)),
+        startZoom: state.continuousZoom,
+      };
+    }
+  };
+
+  const handleStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (mainPinchRef.current.active && e.touches.length >= 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.max(12, Math.hypot(dx, dy));
+      const ratio = dist / mainPinchRef.current.startDist;
+      void controllerRef.current?.setContinuousZoom(mainPinchRef.current.startZoom * ratio);
+    }
+  };
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      mainPinchRef.current.active = false;
+    }
+  };
+
   const handleViewfinderTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (presetsOpen) {
+      setPresetsOpen(false);
+      return;
+    }
     const box = viewfinderRef.current;
     if (!box) return;
     const rect = box.getBoundingClientRect();
@@ -241,71 +553,49 @@ export const App: React.FC = () => {
     void controllerRef.current?.tapToFocus(nx, ny);
   };
 
-  // Draggable PiP handlers + tap-to-swap
-  const onPipDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      active: true,
-      id: e.pointerId,
-      sx: e.clientX,
-      sy: e.clientY,
-      ox: pipPos.x,
-      oy: pipPos.y,
-      moved: false,
-    };
-  };
-
-  const onPipMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const d = dragRef.current;
-    if (!d.active || d.id !== e.pointerId || !viewfinderRef.current) return;
-    e.stopPropagation();
-    const dx = e.clientX - d.sx;
-    const dy = e.clientY - d.sy;
-    if (Math.hypot(dx, dy) > 6) d.moved = true;
-
-    const bounds = viewfinderRef.current.getBoundingClientRect();
-    const pipW = swappedAspects ? 96 : 144;
-    const pipH = swappedAspects ? 168 : 82;
-    setPipPos({
-      x: Math.max(8, Math.min(bounds.width - pipW - 8, d.ox + dx)),
-      y: Math.max(52, Math.min(bounds.height - pipH - 10, d.oy + dy)),
-    });
-  };
-
-  const onPipUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const d = dragRef.current;
-    if (!d.active || d.id !== e.pointerId) return;
-    e.stopPropagation();
-    d.active = false;
-    if (!d.moved) {
-      void triggerSubtleHaptic(false);
-      setSwappedAspects((v) => !v);
-    }
-  };
-
   const evPct = ((state.ev + 2.0) / 4.0) * 100;
-  const pipWidth = swappedAspects ? 96 : 144;
-  const pipHeight = swappedAspects ? 168 : 82;
+  const availableLenses = state.capabilities.availableStops;
+
+  const renderFlashIcon = () => {
+    if (state.flashMode === 'off') return <ZapOff size={15} />;
+    if (state.flashMode === 'always') return <Flashlight size={15} />;
+    return <Zap size={15} />;
+  };
 
   return (
     <div className="verlan-shell">
       {flashBlink && <div className="verlan-flash" />}
 
-      {/* 1. TOP BAR (Single Clean Row, 56px) */}
+      {/* 1. TOP BAR — Clean, Zero "VERLAN" Text Label */}
       <header className="verlan-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <LiquidGlassButton
-            size="icon"
+            size="sm"
             active={state.flashMode !== 'off'}
-            aria-label="Flash"
+            aria-label={`Flash ${FLASH_LABELS[state.flashMode]}`}
             onClick={() => {
-              void controllerRef.current?.cycleFlash().then((m) => showToast(`Flash ${m.toUpperCase()}`));
+              void controllerRef.current
+                ?.cycleFlash()
+                .then((m) => showToast(`Flash: ${FLASH_LABELS[m]}`));
             }}
           >
-            {state.flashMode === 'off' ? <ZapOff size={17} /> : <Zap size={17} />}
+            {renderFlashIcon()}
+            <span>{FLASH_LABELS[state.flashMode]}</span>
           </LiquidGlassButton>
-          <span className="verlan-brand">VERLAN</span>
+
+          {state.captureMode === 'photo' && state.photoTimer > 0 && (
+            <LiquidGlassButton
+              size="xs"
+              active
+              onClick={() => {
+                controllerRef.current?.setPhotoTimer(0);
+                showToast('Timer Off');
+              }}
+            >
+              <Timer size={12} />
+              <span>{state.photoTimer}s</span>
+            </LiquidGlassButton>
+          )}
         </div>
 
         <LiquidGlassButton
@@ -317,23 +607,46 @@ export const App: React.FC = () => {
           <span>{state.dualEnabled ? 'Dual: ON' : 'Dual: OFF'}</span>
         </LiquidGlassButton>
 
-        <LiquidGlassButton
-          size="icon"
-          aria-label="Settings"
-          onClick={() => setSettingsOpen(true)}
-        >
-          <Settings size={18} />
-        </LiquidGlassButton>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {state.hdrEnabled && (
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 800,
+                padding: '4px 7px',
+                borderRadius: 6,
+                background: 'rgba(245, 197, 24, 0.2)',
+                border: '1px solid rgba(245, 197, 24, 0.65)',
+                color: '#f5c518',
+              }}
+            >
+              HDR
+            </span>
+          )}
+          <LiquidGlassButton
+            size="icon"
+            aria-label="Settings"
+            onClick={() => {
+              setPresetsOpen(false);
+              setSettingsOpen(true);
+            }}
+          >
+            <Settings size={18} />
+          </LiquidGlassButton>
+        </div>
       </header>
 
-      {/* 2. CENTER VIEWFINDER (flex: 1, Clean Edge-to-Edge Live GPU Canvas + Glisse Backdrop) */}
+      {/* 2. CENTER VIEWFINDER (Live WebGL2 GPU Stage + Pinch-to-Zoom) */}
       <main
         ref={viewfinderRef}
         data-glisse-backdrop
         className="verlan-viewfinder"
         onClick={handleViewfinderTap}
+        onTouchStart={handleStageTouchStart}
+        onTouchMove={handleStageTouchMove}
+        onTouchEnd={handleStageTouchEnd}
       >
-        {/* Primary Canvas Host (Unified, PiP background, and Single aspect mode) */}
+        {/* Primary Canvas Host */}
         <div
           ref={mainHostRef}
           style={{
@@ -345,18 +658,31 @@ export const App: React.FC = () => {
             background: '#000',
           }}
         >
-          <canvas ref={canvas9x16Ref} className="verlan-canvas" />
-          <canvas ref={canvas16x9Ref} className="verlan-canvas verlan-canvas--hidden" />
+          <canvas ref={primaryCanvasRef} className="verlan-canvas" />
+          <canvas ref={secondaryCanvasRef} className="verlan-canvas verlan-canvas--hidden" />
         </div>
 
-        {/* Split 50/50 Top & Bottom View */}
+        {/* Split 50/50 Top & Bottom View with Independent Aspect Toggles */}
         {state.dualEnabled && state.dualViewMode === 'split' && (
           <div className="verlan-split-wrap">
             <div ref={splitTopRef} className="verlan-split-slot">
-              <span className="verlan-guide-tag verlan-guide-tag--yellow" style={{ top: 52 }}>
-                {swappedAspects ? '9:16' : '16:9'}
-              </span>
+              <button
+                type="button"
+                className="verlan-guide-tag verlan-guide-tag--yellow"
+                style={{ top: 48 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (swappedViews) {
+                    controllerRef.current?.setPrimaryAspect(nextAspect(state.primaryAspect));
+                  } else {
+                    controllerRef.current?.setSecondaryAspect(nextAspect(state.secondaryAspect));
+                  }
+                }}
+              >
+                {swappedViews ? state.primaryAspect : state.secondaryAspect}
+              </button>
             </div>
+
             <div className="verlan-split-divider">
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -369,52 +695,153 @@ export const App: React.FC = () => {
               >
                 <LiquidGlassButton
                   size="xs"
-                  onClick={() => setSwappedAspects((v) => !v)}
-                  aria-label="Swap"
+                  onClick={() => setSwappedViews((v) => !v)}
+                  aria-label="Swap Split Views"
                 >
                   <ArrowUpDown size={13} />
                   <span>Swap</span>
                 </LiquidGlassButton>
               </div>
             </div>
+
             <div ref={splitBotRef} className="verlan-split-slot">
-              <span className="verlan-guide-tag">
-                {swappedAspects ? '16:9' : '9:16'}
-              </span>
+              <button
+                type="button"
+                className="verlan-guide-tag"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (swappedViews) {
+                    controllerRef.current?.setSecondaryAspect(nextAspect(state.secondaryAspect));
+                  } else {
+                    controllerRef.current?.setPrimaryAspect(nextAspect(state.primaryAspect));
+                  }
+                }}
+              >
+                {swappedViews ? state.secondaryAspect : state.primaryAspect}
+              </button>
             </div>
           </div>
         )}
 
-        {/* Draggable Rounded PiP Window */}
+        {/* Freely Draggable & Pinch-Zoomable PiP Window */}
         {state.dualEnabled && state.dualViewMode === 'pip' && (
           <div
             ref={pipHostRef}
             className="verlan-pip-window"
             style={{
-              left: pipPos.x,
-              top: pipPos.y,
               width: pipWidth,
               height: pipHeight,
+              transform: `translate3d(${pipPos.x}px, ${pipPos.y}px, 0)`,
             }}
-            onPointerDown={onPipDown}
-            onPointerMove={onPipMove}
-            onPointerUp={onPipUp}
+            onTouchStart={handlePipTouchStart}
+            onTouchMove={handlePipTouchMove}
+            onTouchEnd={handlePipTouchEnd}
+            onMouseDown={handlePipMouseDown}
+            onWheel={(e) => {
+              e.stopPropagation();
+              const delta = e.deltaY < 0 ? 0.2 : -0.2;
+              controllerRef.current?.setPipZoom(state.pipZoom + delta);
+            }}
             onClick={(e) => e.stopPropagation()}
           >
-            <span className="verlan-guide-tag verlan-guide-tag--yellow">
-              {swappedAspects ? '9:16' : '16:9'}
-            </span>
+            <button
+              type="button"
+              className="verlan-guide-tag verlan-guide-tag--yellow"
+              onTouchStart={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                void triggerSubtleHaptic(false);
+                if (swappedViews) {
+                  controllerRef.current?.setPrimaryAspect(nextAspect(state.primaryAspect));
+                } else {
+                  controllerRef.current?.setSecondaryAspect(nextAspect(state.secondaryAspect));
+                }
+              }}
+            >
+              {activePipAspect}
+            </button>
+
+            {state.pipZoom > 1.04 && (
+              <span
+                style={{
+                  position: 'absolute',
+                  bottom: 5,
+                  right: 6,
+                  padding: '1px 6px',
+                  borderRadius: 6,
+                  background: 'rgba(0,0,0,0.68)',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  color: '#ffffff',
+                  pointerEvents: 'none',
+                }}
+              >
+                {state.pipZoom.toFixed(1)}x
+              </span>
+            )}
           </div>
         )}
 
-        {/* Unified Simultaneous Framing Guides (9:16 + 16:9) */}
+        {/* Unified Simultaneous Framing Guides with Tappable Independent Aspect Ratios */}
         {state.dualEnabled && state.dualViewMode === 'unified' && (
           <>
-            <div className="verlan-guide-9x16">
-              <span className="verlan-guide-tag">9:16</span>
+            <div
+              className="verlan-guide-frame"
+              style={{
+                height:
+                  getAspectDimensions(state.primaryAspect).numericRatio <= 1
+                    ? 'calc(100% - 24px)'
+                    : 'auto',
+                width:
+                  getAspectDimensions(state.primaryAspect).numericRatio > 1
+                    ? 'calc(100% - 20px)'
+                    : 'auto',
+                aspectRatio: state.primaryAspect.replace(':', ' / '),
+                border: '1.5px solid rgba(255, 255, 255, 0.62)',
+              }}
+            >
+              <button
+                type="button"
+                className="verlan-guide-tag"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void triggerSubtleHaptic(false);
+                  controllerRef.current?.setPrimaryAspect(nextAspect(state.primaryAspect));
+                }}
+              >
+                Main {state.primaryAspect}
+              </button>
             </div>
-            <div className="verlan-guide-16x9">
-              <span className="verlan-guide-tag verlan-guide-tag--yellow">16:9</span>
+
+            <div
+              className="verlan-guide-frame"
+              style={{
+                width:
+                  getAspectDimensions(state.secondaryAspect).numericRatio >= 1
+                    ? 'calc(100% - 20px)'
+                    : 'auto',
+                height:
+                  getAspectDimensions(state.secondaryAspect).numericRatio < 1
+                    ? 'calc(100% - 36px)'
+                    : 'auto',
+                aspectRatio: state.secondaryAspect.replace(':', ' / '),
+                border: '1.5px solid rgba(245, 197, 24, 0.88)',
+                zIndex: 13,
+              }}
+            >
+              <button
+                type="button"
+                className="verlan-guide-tag verlan-guide-tag--yellow"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void triggerSubtleHaptic(false);
+                  controllerRef.current?.setSecondaryAspect(nextAspect(state.secondaryAspect));
+                }}
+              >
+                2nd {state.secondaryAspect}
+              </button>
             </div>
           </>
         )}
@@ -449,41 +876,106 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Top Inside-Viewfinder Mode Pill OR Recording Timer */}
+        {/* Top Inside-Viewfinder Mode Pill (Direct-Aligned Active Buttons) OR Recording Timer */}
         {state.recording ? (
           <div className="verlan-rec-pill" onClick={(e) => e.stopPropagation()}>
             <span className="verlan-rec-dot" />
             <span>{fmtTime(state.recordingSeconds)}</span>
+            <span style={{ fontSize: 10.5, opacity: 0.85 }}>
+              {state.videoResolution.toUpperCase()} {state.videoFps}
+            </span>
           </div>
         ) : (
           <div
-            className="verlan-subpill"
+            className="verlan-subpill ios-glass no-scrollbar"
             onClick={(e) => e.stopPropagation()}
           >
-            {state.dualEnabled ? (
-              <SegmentedControl
-                size="sm"
-                value={state.dualViewMode}
-                onValueChange={(v) => controllerRef.current?.setDualViewMode(v as DualViewMode)}
-                items={[
-                  { value: 'unified', label: 'Unified' },
-                  { value: 'pip', label: 'PiP' },
-                  { value: 'split', label: 'Split' },
-                ]}
-              />
-            ) : (
-              <SegmentedControl
-                size="sm"
-                value={state.singleAspect}
-                onValueChange={(v) =>
-                  controllerRef.current?.setSingleAspect(v as '9:16' | '16:9')
-                }
-                items={[
-                  { value: '9:16', label: '9:16' },
-                  { value: '16:9', label: '16:9' },
-                ]}
-              />
-            )}
+            {state.dualEnabled
+              ? (['unified', 'pip', 'split'] as DualViewMode[]).map((m) => {
+                  const active = state.dualViewMode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        void triggerSubtleHaptic(false);
+                        controllerRef.current?.setDualViewMode(m);
+                      }}
+                      style={{
+                        height: 26,
+                        padding: '0 11px',
+                        borderRadius: 999,
+                        border: active ? '1px solid rgba(245,197,24,0.8)' : '1px solid transparent',
+                        background: active ? 'rgba(245,197,24,0.24)' : 'transparent',
+                        color: active ? '#f5c518' : '#ffffff',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {m === 'unified' ? 'Unified' : m === 'pip' ? 'PiP' : 'Split'}
+                    </button>
+                  );
+                })
+              : ASPECT_CYCLE.map((a) => {
+                  const active = state.primaryAspect === a;
+                  return (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => {
+                        void triggerSubtleHaptic(false);
+                        controllerRef.current?.setPrimaryAspect(a);
+                      }}
+                      style={{
+                        height: 26,
+                        padding: '0 10px',
+                        borderRadius: 999,
+                        border: active ? '1px solid rgba(245,197,24,0.8)' : '1px solid transparent',
+                        background: active ? 'rgba(245,197,24,0.24)' : 'transparent',
+                        color: active ? '#f5c518' : '#ffffff',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {a}
+                    </button>
+                  );
+                })}
+          </div>
+        )}
+
+        {/* Photo Self-Timer Countdown Overlay */}
+        {state.countdownRemaining > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 35,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'rgba(0,0,0,0.25)',
+              pointerEvents: 'none',
+            }}
+          >
+            <div
+              className="ios-glass"
+              style={{
+                width: 96,
+                height: 96,
+                borderRadius: '50%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 46,
+                fontWeight: 800,
+                color: '#f5c518',
+              }}
+            >
+              {state.countdownRemaining}
+            </div>
           </div>
         )}
 
@@ -526,14 +1018,60 @@ export const App: React.FC = () => {
           </>
         )}
 
+        {/* Expandable Smooth Continuous Zoom Rail (0.5x up to 10x–20x) */}
+        {zoomSliderOpen && !presetsOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="ios-glass"
+            style={{
+              position: 'absolute',
+              bottom: 12,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 'min(88vw, 310px)',
+              padding: '8px 14px',
+              borderRadius: 999,
+              zIndex: 25,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <span
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11.5,
+                fontWeight: 700,
+                color: '#f5c518',
+                minWidth: 38,
+              }}
+            >
+              {state.continuousZoom.toFixed(1)}x
+            </span>
+            <input
+              type="range"
+              aria-label="Camera Zoom"
+              className="verlan-range"
+              min={state.capabilities.minZoom}
+              max={state.capabilities.maxZoom}
+              step={0.1}
+              value={state.continuousZoom}
+              onChange={(e) =>
+                void controllerRef.current?.setContinuousZoom(parseFloat(e.target.value))
+              }
+            />
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, opacity: 0.7 }}>
+              {state.capabilities.maxZoom}x
+            </span>
+          </div>
+        )}
+
         {/* Minimal Toast */}
-        {toast && <div className="verlan-toast ios-glass">{toast}</div>}
+        {toast && !zoomSliderOpen && <div className="verlan-toast ios-glass">{toast}</div>}
 
         {/* Camera Starting Status Indicator */}
         {!state.ready && !state.permissionError && state.statusMessage && (
-          <div
-            style={{ position: 'relative', zIndex: 28, pointerEvents: 'none' }}
-          >
+          <div style={{ position: 'relative', zIndex: 28, pointerEvents: 'none' }}>
             <LiquidGlassSurface
               radius={999}
               padding="8px 16px"
@@ -588,35 +1126,56 @@ export const App: React.FC = () => {
 
       {/* 3. BOTTOM 3-TIER iOS CAMERA CONTROL DECK */}
       <footer className="verlan-deck">
-        {/* Row 1: Lenses (0.5x, 1x, 2x) + Presets */}
+        {/* Row 1: Dynamic Hardware Lenses (.5x, 1x, 2x, 5x, 10x) + Presets */}
         <div className="verlan-deck-row1">
           <div
-            className="ios-glass"
+            className="ios-glass no-scrollbar"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: 2,
               padding: 3,
               borderRadius: 999,
+              overflowX: 'auto',
+              maxWidth: 'calc(100% - 104px)',
             }}
           >
-            {LENSES.map((stop) => {
-              const active = state.facing === 'back' && state.activeLensStop === stop;
+            {availableLenses.map((stop) => {
+              const active = state.activeLensStop === stop;
+              const label =
+                active && Math.abs(state.continuousZoom - stop) >= 0.15
+                  ? `${state.continuousZoom.toFixed(1)}x`
+                  : stop === 0.5
+                  ? '.5x'
+                  : `${stop}x`;
               return (
-                <LiquidGlassButton
+                <button
                   key={stop}
-                  size="xs"
-                  active={active}
-                  style={{
-                    minWidth: 42,
-                    border: 'none',
-                    boxShadow: 'none',
-                    background: active ? 'rgba(245, 197, 24, 0.24)' : 'transparent',
+                  type="button"
+                  onClick={() => {
+                    void triggerSubtleHaptic(false);
+                    if (active) {
+                      setZoomSliderOpen((v) => !v);
+                    } else {
+                      void controllerRef.current?.selectLensStop(stop);
+                    }
                   }}
-                  onClick={() => void controllerRef.current?.selectLensStop(stop)}
+                  style={{
+                    minWidth: 38,
+                    height: 28,
+                    padding: '0 8px',
+                    borderRadius: 999,
+                    border: active ? '1px solid rgba(245,197,24,0.8)' : '1px solid transparent',
+                    background: active ? 'rgba(245, 197, 24, 0.24)' : 'transparent',
+                    color: active ? '#f5c518' : '#ffffff',
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    flex: '0 0 auto',
+                  }}
                 >
-                  {stop === 0.5 ? '.5x' : `${stop}x`}
-                </LiquidGlassButton>
+                  {label}
+                </button>
               );
             })}
           </div>
@@ -624,7 +1183,10 @@ export const App: React.FC = () => {
           <LiquidGlassButton
             size="sm"
             active={presetsOpen}
-            onClick={() => setPresetsOpen(true)}
+            onClick={() => {
+              setZoomSliderOpen(false);
+              setPresetsOpen((v) => !v);
+            }}
           >
             <Layers size={14} />
             <span>Presets</span>
@@ -665,6 +1227,7 @@ export const App: React.FC = () => {
             aria-label="Gallery"
             onClick={() => {
               void triggerSubtleHaptic(false);
+              setPresetsOpen(false);
               setGalleryOpen(true);
             }}
           >
@@ -720,18 +1283,46 @@ export const App: React.FC = () => {
         </div>
       </footer>
 
-      {/* Smoked Glass Sheets */}
+      {/* Mode-Separated Photo vs Video Settings Sheet */}
       <SettingsSheet
         open={settingsOpen}
-        qualityPreset={state.qualityPreset}
+        captureMode={state.captureMode}
+        dualEnabled={state.dualEnabled}
+        primaryAspect={state.primaryAspect}
+        secondaryAspect={state.secondaryAspect}
+        videoResolution={state.videoResolution}
+        videoFps={state.videoFps}
+        photoQuality={state.photoQuality}
+        photoTimer={state.photoTimer}
+        hdrEnabled={state.hdrEnabled}
+        flashMode={state.flashMode}
+        ev={state.ev}
         gridMode={gridMode}
         naturalColor={state.naturalColor}
+        capabilities={state.capabilities}
+        presets={presets}
+        activePresetId={activePresetId}
         onClose={() => setSettingsOpen(false)}
-        onSelectQuality={(q) => void controllerRef.current?.setQualityPreset(q)}
+        onSelectCaptureMode={(m) => controllerRef.current?.setCaptureMode(m)}
+        onSelectVideoResolution={(res) => void controllerRef.current?.setVideoResolution(res)}
+        onSelectVideoFps={(fps) => void controllerRef.current?.setVideoFps(fps)}
+        onSelectPhotoQuality={(q) => controllerRef.current?.setPhotoQuality(q)}
+        onSelectPhotoTimer={(sec) => controllerRef.current?.setPhotoTimer(sec)}
+        onSelectPrimaryAspect={(a) => controllerRef.current?.setPrimaryAspect(a)}
+        onSelectSecondaryAspect={(a) => controllerRef.current?.setSecondaryAspect(a)}
+        onSelectFlashMode={(m) => void controllerRef.current?.setFlashMode(m)}
+        onChangeEv={(ev) => controllerRef.current?.setEv(ev)}
+        onToggleHdr={() => controllerRef.current?.setHdrEnabled(!state.hdrEnabled)}
         onSelectGrid={setGridMode}
         onToggleNaturalColor={() => controllerRef.current?.setNaturalColor(!state.naturalColor)}
+        onSelectPreset={(preset) => {
+          setActivePresetId(preset.id);
+          controllerRef.current?.applyLut(preset.name, preset.lut, preset.defaultIntensity);
+        }}
+        onOpenPresetsShelf={() => setPresetsOpen(true)}
       />
 
+      {/* Non-Clipped Docked Presets Shelf */}
       <NothingPresetsSheet
         open={presetsOpen}
         presets={presets}
@@ -763,6 +1354,7 @@ export const App: React.FC = () => {
         onToast={showToast}
       />
 
+      {/* Fullscreen Gallery Modal (Handled by Android Back Button) */}
       <VerlanGalleryModal
         open={galleryOpen}
         items={gallery}

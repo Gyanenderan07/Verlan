@@ -1,6 +1,9 @@
 /// <reference types="vite/client" />
 
 interface MediaTrackCapabilities {
+  width?: { min?: number; max?: number };
+  height?: { min?: number; max?: number };
+  frameRate?: { min?: number; max?: number };
   zoom?: {
     min: number;
     max: number;

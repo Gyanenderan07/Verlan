@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Slider } from 'glisse';
-import { Download, FileUp, QrCode, ScanLine, Share2, Trash2, X } from 'lucide-react';
-import { LiquidGlassButton, LiquidGlassSurface, triggerSubtleHaptic } from '../glass';
+import { Check, Download, FileUp, Plus, QrCode, ScanLine, Share2, Trash2, X } from 'lucide-react';
+import { triggerSubtleHaptic } from '../glass';
 import type { OpticalZoomStop } from '../../engine/camera';
 import {
   NothingCameraPreset,
@@ -9,6 +8,7 @@ import {
   persistCustomPreset,
   renderNothingQrShareCard,
   scanImageDataForPresetQr,
+  serializeLutToCube,
 } from '../../engine/presets';
 
 export interface NothingPresetsSheetProps {
@@ -44,12 +44,19 @@ export const NothingPresetsSheet: React.FC<NothingPresetsSheetProps> = ({
   grabQrFrame,
   onToast,
 }) => {
-  const [view, setView] = useState<'list' | 'scan' | 'qr'>('list');
+  const [view, setView] = useState<'shelf' | 'scan' | 'qr' | 'save'>('shelf');
   const [qrUrl, setQrUrl] = useState('');
+  const [customName, setCustomName] = useState('Custom Look');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const scratchRef = useRef<HTMLCanvasElement | null>(null);
 
   const activePreset = presets.find((p) => p.id === activePresetId) || presets[0];
+
+  useEffect(() => {
+    if (!open) {
+      setView('shelf');
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open || view !== 'scan') return;
@@ -66,11 +73,11 @@ export const NothingPresetsSheet: React.FC<NothingPresetsSheetProps> = ({
           void persistCustomPreset(scanned);
           onAddCustomPreset(scanned);
           onSelectPreset(scanned);
-          setView('list');
-          onToast(scanned.name);
+          setView('shelf');
+          onToast(`Loaded ${scanned.name}`);
         }
       } catch {
-        // Keep scanning quietly
+        // Continue scanning frames quietly
       }
     }, 200);
 
@@ -107,11 +114,50 @@ export const NothingPresetsSheet: React.FC<NothingPresetsSheetProps> = ({
       const imported = await importPresetFromFile(file);
       onAddCustomPreset(imported);
       onSelectPreset(imported);
-      setView('list');
-      onToast(imported.name);
+      setView('shelf');
+      onToast(`Imported ${imported.name}`);
     } catch {
-      onToast('Invalid LUT');
+      onToast('Invalid .CUBE or Preset file');
     }
+  };
+
+  const handleSaveCustomLook = async () => {
+    const clean = customName.trim() || 'Custom Look';
+    const created: NothingCameraPreset = {
+      id: `custom_${Date.now()}`,
+      name: clean,
+      subtitle: `${currentLensStop}x · EV ${currentEv >= 0 ? '+' : ''}${currentEv.toFixed(1)}`,
+      swatchColors: activePreset.swatchColors,
+      defaultIntensity: lutIntensity,
+      recommendedLensStop: currentLensStop,
+      recommendedEv: currentEv,
+      naturalColor,
+      isCustom: true,
+      lut: {
+        title: clean,
+        size: activePreset.lut.size,
+        data: new Uint8Array(activePreset.lut.data),
+      },
+    };
+    await persistCustomPreset(created);
+    onAddCustomPreset(created);
+    onSelectPreset(created);
+    setView('shelf');
+    onToast(`Saved ${clean}`);
+  };
+
+  const handleExportCube = () => {
+    const text = serializeLutToCube(activePreset.lut);
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activePreset.name.replace(/\s+/g, '_')}.cube`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onToast(`Exported ${activePreset.name}.cube`);
   };
 
   const handleSaveQr = () => {
@@ -122,7 +168,7 @@ export const NothingPresetsSheet: React.FC<NothingPresetsSheetProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    onToast('QR Saved');
+    onToast('QR Card Saved');
   };
 
   const handleShareQr = async () => {
@@ -139,244 +185,383 @@ export const NothingPresetsSheet: React.FC<NothingPresetsSheetProps> = ({
         }
       }
     } catch {
-      // Fallback to download
+      // Fallback to PNG save
     }
     handleSaveQr();
   };
 
+  // Fullscreen modal overlays only for QR Scan / QR Card / Save Look
+  if (view !== 'shelf') {
+    return (
+      <div
+        className="verlan-sheet-backdrop"
+        style={{ background: view === 'scan' ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.62)' }}
+        onClick={() => setView('shelf')}
+      >
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".cube,.CUBE,.json,application/json,text/plain"
+          style={{ display: 'none' }}
+          onChange={handleImport}
+        />
+
+        {view === 'scan' && (
+          <div
+            style={{
+              margin: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 16,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                width: 228,
+                height: 228,
+                borderRadius: 24,
+                border: '2px solid #f5c518',
+                boxShadow: '0 0 0 9999px rgba(0,0,0,0.52)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 10,
+              }}
+            >
+              <ScanLine size={38} color="#f5c518" />
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(0,0,0,0.68)',
+                }}
+              >
+                Align Preset QR Code
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className="verlan-opt-btn"
+                style={{ padding: '0 16px', height: 40 }}
+                onClick={() => fileRef.current?.click()}
+              >
+                <FileUp size={15} />
+                <span>Import File</span>
+              </button>
+              <button
+                type="button"
+                className="verlan-opt-btn verlan-opt-btn--danger"
+                style={{ padding: '0 16px', height: 40 }}
+                onClick={() => setView('shelf')}
+              >
+                <X size={15} />
+                <span>Back</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {view === 'qr' && (
+          <div
+            className="verlan-modal-panel"
+            style={{ margin: 'auto', maxWidth: 340 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 16, fontWeight: 800 }}>Share Preset QR</span>
+              <button
+                type="button"
+                className="verlan-icon-close"
+                onClick={() => setView('shelf')}
+                aria-label="Back"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            {qrUrl ? (
+              <img
+                src={qrUrl}
+                alt={activePreset.name}
+                style={{
+                  width: '100%',
+                  borderRadius: 16,
+                  border: '1px solid rgba(255,255,255,0.2)',
+                }}
+              />
+            ) : (
+              <div
+                style={{
+                  height: 280,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <span style={{ fontSize: 13, fontWeight: 700 }}>Encoding QR...</span>
+              </div>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button type="button" className="verlan-opt-btn" onClick={handleSaveQr}>
+                <Download size={15} />
+                <span>Save PNG</span>
+              </button>
+              <button
+                type="button"
+                className="verlan-opt-btn verlan-opt-btn--active"
+                onClick={handleShareQr}
+              >
+                <Share2 size={15} />
+                <span>Share</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {view === 'save' && (
+          <div
+            className="verlan-modal-panel"
+            style={{ margin: 'auto', maxWidth: 340 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 16, fontWeight: 800 }}>Save Custom Preset</span>
+              <button
+                type="button"
+                className="verlan-icon-close"
+                onClick={() => setView('shelf')}
+                aria-label="Back"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={customName}
+              maxLength={24}
+              onChange={(e) => setCustomName(e.target.value)}
+              placeholder="Preset Name"
+              style={{
+                width: '100%',
+                height: 42,
+                padding: '0 12px',
+                borderRadius: 12,
+                border: '1px solid rgba(255,255,255,0.25)',
+                background: 'rgba(255,255,255,0.08)',
+                color: '#ffffff',
+                fontSize: 14,
+                fontWeight: 700,
+                outline: 'none',
+              }}
+            />
+            <button
+              type="button"
+              className="verlan-opt-btn verlan-opt-btn--active"
+              onClick={() => void handleSaveCustomLook()}
+            >
+              <Check size={15} />
+              <span>Save Preset</span>
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Non-clipped Docked Presets Shelf floating cleanly above the Bottom Shutter Deck
   return (
-    <div
-      className="verlan-sheet-backdrop"
-      style={{ background: view === 'scan' ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.56)' }}
-      onClick={onClose}
-    >
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".cube,.CUBE,.json,application/json,text/plain"
-        style={{ display: 'none' }}
-        onChange={handleImport}
+    <>
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          bottom: 'calc(162px + var(--safe-bottom))',
+          zIndex: 54,
+          background: 'transparent',
+        }}
+        onClick={onClose}
       />
 
-      {view === 'scan' && (
+      <section
+        aria-label="Presets Shelf"
+        className="verlan-presets-shelf"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".cube,.CUBE,.json,application/json,text/plain"
+          style={{ display: 'none' }}
+          onChange={handleImport}
+        />
+
+        {/* Top Header + Quick QR / .CUBE Actions */}
         <div
           style={{
-            margin: 'auto',
             display: 'flex',
-            flexDirection: 'column',
             alignItems: 'center',
-            gap: 16,
+            justifyContent: 'space-between',
+            gap: 8,
           }}
-          onClick={(e) => e.stopPropagation()}
         >
-          <div
-            style={{
-              width: 232,
-              height: 232,
-              borderRadius: 28,
-              border: '2px solid #f5c518',
-              boxShadow: '0 0 0 9999px rgba(0,0,0,0.5)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span style={{ fontSize: 14.5, fontWeight: 800, color: '#ffffff' }}>Presets</span>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                color: '#f5c518',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {activePreset.name}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className="verlan-icon-close"
+            onClick={onClose}
+            aria-label="Close Presets"
           >
-            <ScanLine size={40} color="#f5c518" />
-          </div>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <LiquidGlassButton size="md" onClick={() => fileRef.current?.click()}>
-              <FileUp size={15} />
-              <span>Import</span>
-            </LiquidGlassButton>
-            <LiquidGlassButton size="md" tone="red" active onClick={() => setView('list')}>
-              <X size={15} />
-              <span>Cancel</span>
-            </LiquidGlassButton>
-          </div>
+            <X size={16} />
+          </button>
         </div>
-      )}
 
-      {view === 'qr' && (
-        <LiquidGlassSurface
-          sheet
-          className="verlan-sheet-card"
+        {/* Action Strip: Scan QR, Share QR, Import .CUBE, Save Look, Export .CUBE */}
+        <div
+          className="no-scrollbar"
           style={{
-            margin: 'auto',
-            maxWidth: 340,
             display: 'flex',
-            flexDirection: 'column',
             alignItems: 'center',
-            gap: 12,
+            gap: 6,
+            overflowX: 'auto',
+            paddingBottom: 2,
           }}
-          onClick={(e) => e.stopPropagation()}
         >
-          <div
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
+          <button
+            type="button"
+            className="verlan-chip-btn"
+            onClick={() => setView('scan')}
           >
-            <span style={{ fontSize: 16, fontWeight: 800 }}>Share QR</span>
-            <LiquidGlassButton size="icon" onClick={() => setView('list')}>
-              <X size={17} />
-            </LiquidGlassButton>
-          </div>
-          {qrUrl ? (
-            <img
-              src={qrUrl}
-              alt={activePreset.name}
-              style={{ width: '100%', borderRadius: 18, border: '1px solid rgba(255,255,255,0.2)' }}
-            />
-          ) : (
-            <div style={{ height: 300, display: 'flex', alignItems: 'center' }}>
-              <span style={{ fontSize: 13, fontWeight: 700 }}>Generating...</span>
-            </div>
-          )}
-          <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-            <LiquidGlassButton size="md" style={{ flex: 1 }} onClick={handleSaveQr}>
-              <Download size={15} />
-              <span>Save</span>
-            </LiquidGlassButton>
-            <LiquidGlassButton size="md" active style={{ flex: 1 }} onClick={handleShareQr}>
-              <Share2 size={15} />
-              <span>Share</span>
-            </LiquidGlassButton>
-          </div>
-        </LiquidGlassSurface>
-      )}
-
-      {view === 'list' && (
-        <LiquidGlassSurface
-          sheet
-          className="verlan-sheet-card"
-          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 17, fontWeight: 800 }}>Presets</span>
-            <LiquidGlassButton size="icon" onClick={onClose} aria-label="Close">
-              <X size={18} />
-            </LiquidGlassButton>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8 }}>
-            <LiquidGlassButton size="sm" onClick={() => setView('scan')}>
-              <ScanLine size={14} />
-              <span>Scan QR</span>
-            </LiquidGlassButton>
-            <LiquidGlassButton size="sm" onClick={() => setView('qr')}>
-              <QrCode size={14} />
-              <span>Share QR</span>
-            </LiquidGlassButton>
-            <LiquidGlassButton size="sm" onClick={() => fileRef.current?.click()}>
-              <FileUp size={14} />
-              <span>.CUBE</span>
-            </LiquidGlassButton>
-          </div>
-
-          <div
-            className="no-scrollbar"
-            style={{ display: 'flex', gap: 10, overflowX: 'auto', paddingBottom: 2 }}
+            <ScanLine size={13} />
+            <span>Scan QR</span>
+          </button>
+          <button
+            type="button"
+            className="verlan-chip-btn"
+            onClick={() => setView('qr')}
           >
-            {presets.map((preset) => {
-              const selected = preset.id === activePreset.id;
-              return (
+            <QrCode size={13} />
+            <span>Share QR</span>
+          </button>
+          <button
+            type="button"
+            className="verlan-chip-btn"
+            onClick={() => fileRef.current?.click()}
+          >
+            <FileUp size={13} />
+            <span>Import .CUBE</span>
+          </button>
+          <button
+            type="button"
+            className="verlan-chip-btn"
+            onClick={() => setView('save')}
+          >
+            <Plus size={13} />
+            <span>Save Look</span>
+          </button>
+          <button
+            type="button"
+            className="verlan-chip-btn"
+            onClick={handleExportCube}
+          >
+            <Download size={13} />
+            <span>Export .CUBE</span>
+          </button>
+        </div>
+
+        {/* Scrollable Full-Visibility Preset Cards Row */}
+        <div className="verlan-presets-scroll no-scrollbar">
+          {presets.map((preset) => {
+            const selected = preset.id === activePreset.id;
+            return (
+              <div
+                key={preset.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  void triggerSubtleHaptic(false);
+                  onSelectPreset(preset);
+                }}
+                className={`verlan-preset-card${selected ? ' verlan-preset-card--active' : ''}`}
+              >
                 <div
-                  key={preset.id}
-                  onClick={() => {
-                    void triggerSubtleHaptic(false);
-                    onSelectPreset(preset);
-                  }}
+                  className="verlan-preset-swatch"
                   style={{
-                    minWidth: 118,
-                    padding: 12,
-                    borderRadius: 16,
-                    cursor: 'pointer',
-                    position: 'relative',
-                    background: selected
-                      ? 'rgba(245, 197, 24, 0.2)'
-                      : 'rgba(255, 255, 255, 0.08)',
-                    border: selected
-                      ? '1.5px solid #f5c518'
-                      : '1px solid rgba(255, 255, 255, 0.14)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
+                    background: `linear-gradient(135deg, ${preset.swatchColors[0]} 0%, ${preset.swatchColors[1]} 100%)`,
                   }}
                 >
-                  <div
-                    style={{
-                      width: 26,
-                      height: 26,
-                      borderRadius: '50%',
-                      background: `linear-gradient(135deg, ${preset.swatchColors[0]}, ${preset.swatchColors[1]})`,
-                      border: '1.5px solid rgba(255,255,255,0.5)',
-                    }}
-                  />
-                  <span
-                    style={{
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                      color: selected ? '#f5c518' : '#ffffff',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {preset.name}
-                  </span>
+                  <span className="verlan-preset-lens-tag">{preset.recommendedLensStop}x</span>
                   {preset.isCustom && (
                     <button
                       type="button"
-                      aria-label="Delete"
+                      aria-label={`Delete ${preset.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onDeleteCustomPreset(preset.id);
                       }}
-                      style={{
-                        position: 'absolute',
-                        top: 8,
-                        right: 8,
-                        background: 'rgba(0,0,0,0.55)',
-                        border: 'none',
-                        borderRadius: '50%',
-                        width: 22,
-                        height: 22,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#ff6961',
-                        cursor: 'pointer',
-                      }}
+                      className="verlan-preset-del"
                     >
                       <Trash2 size={11} />
                     </button>
                   )}
                 </div>
-              );
-            })}
-          </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-              <span style={{ fontWeight: 700, color: 'rgba(255,255,255,0.82)' }}>Intensity</span>
-              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#f5c518' }}>
-                {Math.round(lutIntensity * 100)}%
-              </span>
-            </div>
-            <Slider
-              aria-label="LUT Intensity"
-              min={0}
-              max={100}
-              step={1}
-              value={Math.round(lutIntensity * 100)}
-              onValueChange={(v) => onChangeIntensity(v / 100)}
-            />
-          </div>
-        </LiquidGlassSurface>
-      )}
-    </div>
+                <div className="verlan-preset-title">{preset.name}</div>
+                <div className="verlan-preset-sub">{preset.subtitle}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Intensity Slider */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 700, color: 'rgba(255,255,255,0.8)' }}>
+            Intensity
+          </span>
+          <input
+            type="range"
+            aria-label="Preset Intensity"
+            className="verlan-range"
+            style={{ flex: 1 }}
+            min={0}
+            max={100}
+            step={1}
+            value={Math.round(lutIntensity * 100)}
+            onChange={(e) => onChangeIntensity(Number(e.target.value) / 100)}
+          />
+          <span
+            style={{
+              minWidth: 36,
+              textAlign: 'right',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 11.5,
+              fontWeight: 700,
+              color: '#f5c518',
+            }}
+          >
+            {Math.round(lutIntensity * 100)}%
+          </span>
+        </div>
+      </section>
+    </>
   );
 };

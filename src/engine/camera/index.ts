@@ -8,11 +8,26 @@ export type {
   VerlanConcurrentCameraPlugin,
 } from './NativeConcurrentCamera';
 
-export { LensManager, NOTHING_CMF2_PRO_LENS_STOPS } from './LensManager';
-export type { OpticalZoomStop, LensOption, FlashMode, EnumeratedCameras } from './LensManager';
+export {
+  LensManager,
+  BASE_LENS_STOPS,
+  DEFAULT_DETECTED_CAPABILITIES,
+} from './LensManager';
+export type {
+  OpticalZoomStop,
+  LensOption,
+  FlashMode,
+  EnumeratedCameras,
+  DetectedCameraCapabilities,
+} from './LensManager';
 
-export { WebGL2LutRenderer } from './WebGL2LutRenderer';
-export type { DualViewMode, SingleAspectMode, Lut3DPayload } from './WebGL2LutRenderer';
+export { WebGL2LutRenderer, getAspectDimensions } from './WebGL2LutRenderer';
+export type {
+  DualViewMode,
+  CameraAspectRatio,
+  SingleAspectMode,
+  Lut3DPayload,
+} from './WebGL2LutRenderer';
 
 export { StorageGalleryManager } from './StorageGalleryManager';
 export type { VerlanMediaItem } from './StorageGalleryManager';
@@ -20,7 +35,10 @@ export type { VerlanMediaItem } from './StorageGalleryManager';
 export { DualCamController } from './DualCamController';
 export type {
   CaptureMode,
-  VideoQualityPreset,
+  VideoResolutionTier,
+  VideoFrameRateTier,
+  PhotoQualityTier,
+  SelfTimerSeconds,
   GridOverlayMode,
   DualCamEngineState,
 } from './DualCamController';
