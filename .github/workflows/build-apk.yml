@@ -250,15 +250,20 @@ jobs:
           SIGNER_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$SOURCE_APK")"
           printf '%s\n' "$SIGNER_OUT" > "$RUNNER_TEMP/verlan-diagnostics/apksigner-verify.txt"
 
-          CERT_DN="$(sed -n '/^Signer #1 certificate DN: /{s/^Signer #1 certificate DN: //p;q;}' <<< "$SIGNER_OUT")"
-          CERT_SHA256="$(sed -n '/^Signer #1 certificate SHA-256 digest: /{s/^Signer #1 certificate SHA-256 digest: //p;q;}' <<< "$SIGNER_OUT")"
+          CERT_DN="$(sed -n '/certificate DN: /{s/^.*certificate DN: //p;q;}' <<< "$SIGNER_OUT")"
+          CERT_SHA256="$(sed -n '/certificate SHA-256 digest: /{s/^.*certificate SHA-256 digest: //p;q;}' <<< "$SIGNER_OUT")"
 
-          if grep -qi "CN=Android Debug" <<< "$CERT_DN"; then
-            VERIFIED_SIGNING_LABEL="Debug-signed (Android Debug Keystore — sideload & testing build)"
+          if [ -z "$CERT_DN" ] || [ -z "$CERT_SHA256" ]; then
+            echo "::error::Failed to parse signer certificate DN or SHA-256 digest from apksigner output."
+            exit 1
+          fi
+
+          if grep -qi "CN=Android Debug" <<< "$CERT_DN" || [ "$VERLAN_SIGNING_MODE" != "persistent-release-keystore" ]; then
             if [ "$VERLAN_SIGNING_MODE" = "persistent-release-keystore" ]; then
               echo "::error::Persistent release signing was requested, but APK was signed with Android Debug certificate."
               exit 1
             fi
+            VERIFIED_SIGNING_LABEL="Debug-signed (Android Debug Keystore — sideload & testing build)"
           else
             VERIFIED_SIGNING_LABEL="Release-signed (Persistent Keystore — in-place upgrade compatible)"
           fi
