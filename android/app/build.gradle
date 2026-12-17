@@ -1,5 +1,45 @@
 apply plugin: 'com.android.application'
 
+def resolveVersionCode = {
+    def raw = System.getenv("VERLAN_VERSION_CODE") ?: project.findProperty("verlanVersionCode")
+    if (raw != null && raw.toString().trim().isInteger()) {
+        return raw.toString().trim().toInteger()
+    }
+    return 100
+}
+
+def resolveVersionName = {
+    def raw = System.getenv("VERLAN_VERSION_NAME") ?: project.findProperty("verlanVersionName")
+    if (raw != null && !raw.toString().trim().isEmpty()) {
+        return raw.toString().trim()
+    }
+    return "1.0.0"
+}
+
+def resolveSigningVar = { String primaryEnv, String legacyEnv ->
+    def val = System.getenv(primaryEnv)
+    if (val != null && !val.trim().isEmpty()) {
+        return val.trim()
+    }
+    def legacy = System.getenv(legacyEnv)
+    if (legacy != null && !legacy.trim().isEmpty()) {
+        return legacy.trim()
+    }
+    return null
+}
+
+def resolvedKeystorePath = resolveSigningVar("ANDROID_KEYSTORE_PATH", "VERLAN_KEYSTORE_PATH")
+def resolvedKeystorePassword = resolveSigningVar("ANDROID_KEYSTORE_PASSWORD", "VERLAN_KEYSTORE_PASSWORD")
+def resolvedKeyAlias = resolveSigningVar("ANDROID_KEY_ALIAS", "VERLAN_KEY_ALIAS")
+def resolvedKeyPassword = resolveSigningVar("ANDROID_KEY_PASSWORD", "VERLAN_KEY_PASSWORD")
+def hasPersistentKeystore = (
+        resolvedKeystorePath != null
+                && file(resolvedKeystorePath).exists()
+                && resolvedKeystorePassword != null
+                && resolvedKeyAlias != null
+                && resolvedKeyPassword != null
+)
+
 android {
     namespace "com.verlan.camera"
     compileSdk rootProject.ext.compileSdkVersion
@@ -8,8 +48,8 @@ android {
         applicationId "com.verlan.camera"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 100
-        versionName "1.0.0"
+        versionCode resolveVersionCode()
+        versionName resolveVersionName()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -18,19 +58,20 @@ android {
 
     signingConfigs {
         release {
-            def ksPath = System.getenv("VERLAN_KEYSTORE_PATH")
-            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
-                storeFile file(ksPath)
-                storePassword System.getenv("VERLAN_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("VERLAN_KEY_ALIAS")
-                keyPassword System.getenv("VERLAN_KEY_PASSWORD")
+            if (hasPersistentKeystore) {
+                storeFile file(resolvedKeystorePath)
+                storePassword resolvedKeystorePassword
+                keyAlias resolvedKeyAlias
+                keyPassword resolvedKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
             }
         }
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix ".debug"
             versionNameSuffix "-debug"
             debuggable true
         }
@@ -38,8 +79,7 @@ android {
             minifyEnabled false
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            def ksPath = System.getenv("VERLAN_KEYSTORE_PATH")
-            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+            if (hasPersistentKeystore) {
                 signingConfig signingConfigs.release
             } else {
                 signingConfig signingConfigs.debug

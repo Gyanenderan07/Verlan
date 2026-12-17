@@ -1,6 +1,33 @@
 # VERLAN — Hardware-Aware Dual-Aspect Android Camera & Liquid Glass Studio
 
+[![Build & Release VERLAN Android APK](https://github.com/Gyanenderan07/Verlan/actions/workflows/build-apk.yml/badge.svg?branch=main)](https://github.com/Gyanenderan07/Verlan/actions/workflows/build-apk.yml)
+
 **VERLAN** (`com.verlan.camera`) is an open-source, hardware-aware dual-aspect universal Android camera application built with **React 18 + TypeScript + Vite + WebGL2 + Glisse (`glisse` v1.0.2) + Capacitor 6 + Android Camera2 / CameraX**.
+
+---
+
+## Download VERLAN
+
+**Latest Android build**
+
+https://github.com/Gyanenderan07/Verlan/releases/tag/latest-build
+
+**Direct APK download**
+
+https://github.com/Gyanenderan07/Verlan/releases/download/latest-build/VERLAN-universal.apk
+
+**All releases**
+
+https://github.com/Gyanenderan07/Verlan/releases
+
+**GitHub Actions builds**
+
+https://github.com/Gyanenderan07/Verlan/actions
+
+> **Build & Signing Notes:**
+> - **Rolling Development Builds (`latest-build`):** Every successful build on `main` publishes a validated universal Android pre-release (`VERLAN-universal.apk` + `VERLAN-universal.apk.sha256`, `minSdk 24` / Android 7.0+, universal ABIs `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and uploads a directly downloadable `VERLAN-universal.apk` GitHub Actions artifact. *(Note: The `latest-build` release URLs become active once the `Build & Release VERLAN Android APK` workflow finishes publishing on `main`.)*
+> - **Versioned Releases (`v*`):** Pushing a version tag such as `v1.0.0` or `v1.0.1` publishes a permanent versioned GitHub Release with `VERLAN-universal.apk` and its SHA-256 checksum.
+> - **APK Signing & Upgrades:** Unless persistent release signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are configured in repository settings, CI builds are compiled via `assembleDebug` (**debug-signed universal development APKs** for direct sideloading and hardware testing, not Google Play production-signed). Because GitHub-hosted runners generate ephemeral debug keystores when persistent secrets are absent, installing a newer debug-signed APK over an older build signed by a different runner may require uninstalling the previous build first.
 
 ---
 
@@ -65,6 +92,6 @@ cd android && ./gradlew assembleDebug
 
 ### Installing `VERLAN-universal.apk` on Nothing CMF Phone 2 Pro / Android Devices
 
-1. Push to `main` (or trigger **Build VERLAN Android APK** manually in GitHub Actions) and download the **`VERLAN-universal-apk`** artifact containing `VERLAN-universal.apk` (or push a version tag such as `v1.1.0` to attach `VERLAN-universal.apk` to GitHub Releases).
-2. Transfer `VERLAN-universal.apk` to your Android phone (or run `adb install -r VERLAN-universal.apk`).
+1. Download `VERLAN-universal.apk` from the [**Latest Android build**](https://github.com/Gyanenderan07/Verlan/releases/tag/latest-build) release page (once published by CI), or download the unarchived **`VERLAN-universal.apk`** artifact directly from any successful [**GitHub Actions**](https://github.com/Gyanenderan07/Verlan/actions) workflow run.
+2. *(Optional)* Verify integrity with `sha256sum -c VERLAN-universal.apk.sha256`, then transfer `VERLAN-universal.apk` to your Android phone (or run `adb install -r VERLAN-universal.apk`).
 3. Launch **VERLAN**, grant Camera & Microphone permissions, and open **Settings → Hardware Diagnostics** to inspect the live Camera2 physical lens graph, verified focal lengths, active HDR pipeline mode, and frame-rate telemetry on your physical hardware.

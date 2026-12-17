@@ -1,4 +1,4 @@
-name: Build VERLAN Android APK
+name: Build & Release VERLAN Android APK
 
 on:
   push:
@@ -6,71 +6,742 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
+concurrency:
+  group: verlan-ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-apk:
-    name: Build VERLAN Universal Debug APK
+    name: Build & Validate VERLAN Universal APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '20'
-          cache: 'npm'
+          fetch-depth: 0
 
-      - name: Set up Java 17 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install dependencies
-        run: npm install
+      - name: Configure Android SDK and Gradle cache
+        id: android-sdk
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/verlan-diagnostics" dist-diagnostics
 
-      - name: Run hardware capability & optical engine unit tests
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK root not found at $SDK_ROOT"
+            exit 1
+          fi
+
+          LATEST_BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -z "$LATEST_BUILD_TOOLS" ] || [ ! -x "$LATEST_BUILD_TOOLS/apksigner" ] || [ ! -x "$LATEST_BUILD_TOOLS/aapt" ]; then
+            echo "::error::Android SDK build-tools (apksigner / aapt) not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+
+          BUILD_TOOLS_VER="$(basename "$LATEST_BUILD_TOOLS")"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS_DIR=$LATEST_BUILD_TOOLS" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS_VERSION=$BUILD_TOOLS_VER" >> "$GITHUB_ENV"
+          echo "build_tools_version=$BUILD_TOOLS_VER" >> "$GITHUB_OUTPUT"
+          echo "Verified Android SDK at $SDK_ROOT (build-tools $BUILD_TOOLS_VER)"
+
+      - name: Configure Gradle Wrapper caching
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
         run: npm test
+
+      - name: Run TypeScript validation
+        run: npm run typecheck
 
       - name: Build web application
         run: npm run build
 
-      - name: Sync Capacitor Android platform
+      - name: Sync Capacitor Android
         run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
+          set -euo pipefail
+          if [ ! -d "android/app" ]; then
+            echo "::error::Committed Capacitor android/ project directory is missing."
+            exit 1
           fi
           npx cap sync android
 
       - name: Grant execute permission to Gradle Wrapper
         run: chmod +x android/gradlew
 
-      - name: Compile Android Universal Debug APK
-        run: cd android && ./gradlew assembleDebug
+      - name: Configure signing and version metadata
+        id: signing
+        env:
+          INPUT_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          INPUT_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          INPUT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          INPUT_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
 
-      - name: Prepare VERLAN-universal.apk artifact
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk VERLAN-universal.apk
+          COMPUTED_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            RAW_TAG="${GITHUB_REF_NAME#v}"
+            COMPUTED_VERSION_NAME="$RAW_TAG"
+          else
+            PKG_VER="$(node -p "require('./package.json').version")"
+            COMPUTED_VERSION_NAME="$PKG_VER"
+          fi
+
+          echo "VERLAN_VERSION_CODE=$COMPUTED_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERLAN_VERSION_NAME=$COMPUTED_VERSION_NAME" >> "$GITHUB_ENV"
+
+          if [ -n "$INPUT_KS_B64" ] && [ -n "$INPUT_KS_PASS" ] && [ -n "$INPUT_KEY_ALIAS" ] && [ -n "$INPUT_KEY_PASS" ]; then
+            KS_FILE="$RUNNER_TEMP/verlan-persistent-release.jks"
+            printf '%s' "$INPUT_KS_B64" | tr -d ' \t\r\n' | base64 --decode > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+
+            if ! keytool -list -keystore "$KS_FILE" -storepass "$INPUT_KS_PASS" -alias "$INPUT_KEY_ALIAS" >/dev/null 2>&1; then
+              rm -f "$KS_FILE"
+              echo "::error::Persistent keystore verification failed for configured ANDROID_KEYSTORE_* secrets (invalid keystore bytes, store password, or key alias)."
+              exit 1
+            fi
+
+            echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "VERLAN_GRADLE_TASK=assembleRelease" >> "$GITHUB_ENV"
+            echo "VERLAN_BUILD_VARIANT=release" >> "$GITHUB_ENV"
+            echo "VERLAN_SIGNING_MODE=persistent-release-keystore" >> "$GITHUB_ENV"
+            echo "signing_mode=persistent-release-keystore" >> "$GITHUB_OUTPUT"
+            echo "Configured persistent release keystore signing (assembleRelease)."
+          else
+            echo "VERLAN_GRADLE_TASK=assembleDebug" >> "$GITHUB_ENV"
+            echo "VERLAN_BUILD_VARIANT=debug" >> "$GITHUB_ENV"
+            echo "VERLAN_SIGNING_MODE=debug-keystore" >> "$GITHUB_ENV"
+            echo "signing_mode=debug-keystore" >> "$GITHUB_OUTPUT"
+            echo "::notice::ANDROID_KEYSTORE_* secrets are not configured; compiling universal debug-signed APK (assembleDebug)."
+          fi
+
+      - name: Compile Android Universal APK
+        id: compile
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          LOG_FILE="$RUNNER_TEMP/verlan-diagnostics/gradle-build.log"
+          cd android
+          ./gradlew "$VERLAN_GRADLE_TASK" --stacktrace --console=plain 2>&1 | tee "$LOG_FILE"
+
+      - name: Validate APK
+        id: validate
+        run: |
+          set -euo pipefail
+          APK_SEARCH_DIR="android/app/build/outputs/apk/${VERLAN_BUILD_VARIANT}"
+          if [ ! -d "$APK_SEARCH_DIR" ]; then
+            echo "::error::Expected Gradle APK output directory does not exist: $APK_SEARCH_DIR"
+            exit 1
+          fi
+
+          mapfile -t FOUND_APKS < <(find "$APK_SEARCH_DIR" -maxdepth 2 -type f -name "*.apk" ! -name "*-unsigned.apk" | sort)
+          if [ "${#FOUND_APKS[@]}" -eq 0 ]; then
+            echo "::error::No signed APK file was generated under $APK_SEARCH_DIR"
+            exit 1
+          fi
+
+          SOURCE_APK="${FOUND_APKS[0]}"
+          echo "Inspecting compiled APK: $SOURCE_APK"
+
+          if [ ! -s "$SOURCE_APK" ]; then
+            echo "::error::Compiled APK is empty: $SOURCE_APK"
+            exit 1
+          fi
+
+          APK_BYTES="$(stat -c '%s' "$SOURCE_APK")"
+          if [ "$APK_BYTES" -lt 1048576 ]; then
+            echo "::error::Compiled APK size ($APK_BYTES bytes) is unexpectedly small (< 1 MiB); aborting."
+            exit 1
+          fi
+
+          # 1. Validate ZIP archive & core entries
+          unzip -t "$SOURCE_APK" >/dev/null
+          ZIP_LIST="$(unzip -Z1 "$SOURCE_APK")"
+          for REQUIRED_ENTRY in "AndroidManifest.xml" "classes.dex" "assets/public/index.html" "assets/capacitor.config.json"; do
+            if ! grep -Fxq "$REQUIRED_ENTRY" <<< "$ZIP_LIST"; then
+              echo "::error::APK archive is missing required entry: $REQUIRED_ENTRY"
+              exit 1
+            fi
+          done
+
+          # 2. Inspect manifest & badging via Android SDK aapt
+          AAPT_BIN="$ANDROID_BUILD_TOOLS_DIR/aapt"
+          APKSIGNER_BIN="$ANDROID_BUILD_TOOLS_DIR/apksigner"
+
+          BADGING="$("$AAPT_BIN" dump badging "$SOURCE_APK")"
+          printf '%s\n' "$BADGING" > "$RUNNER_TEMP/verlan-diagnostics/aapt-badging.txt"
+
+          PKG_NAME="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
+          VER_CODE="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
+          VER_NAME="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
+          MIN_SDK="$(sed -n "s/^sdkVersion:'\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
+          TARGET_SDK="$(sed -n "s/^targetSdkVersion:'\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
+          NATIVE_ABIS="$(sed -n "s/^native-code: //p;q" <<< "$BADGING" | tr -d "'" | tr ' ' ',' | sed 's/,$//')"
+
+          if [ "$PKG_NAME" != "com.verlan.camera" ]; then
+            echo "::error::Invalid APK package name '$PKG_NAME' (expected 'com.verlan.camera')."
+            exit 1
+          fi
+          if [ -z "$VER_CODE" ] || ! [[ "$VER_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid or missing APK versionCode: '$VER_CODE'"
+            exit 1
+          fi
+          if [ -z "$VER_NAME" ]; then
+            echo "::error::Missing APK versionName."
+            exit 1
+          fi
+          if [ "$MIN_SDK" != "24" ]; then
+            echo "::error::Unexpected APK minSdkVersion '$MIN_SDK' (expected '24')."
+            exit 1
+          fi
+
+          # 3. Verify AndroidManifest XML tree integrity
+          XMLTREE="$("$AAPT_BIN" dump xmltree "$SOURCE_APK" AndroidManifest.xml)"
+          if ! grep -q "MainActivity" <<< "$XMLTREE"; then
+            echo "::error::Merged AndroidManifest.xml is missing MainActivity declaration."
+            exit 1
+          fi
+
+          # 4. Verify universal ABI coverage whenever native libraries are packaged
+          if grep -q '^lib/' <<< "$ZIP_LIST"; then
+            for EXPECTED_ABI in "arm64-v8a" "armeabi-v7a" "x86" "x86_64"; do
+              if ! grep -q "^lib/${EXPECTED_ABI}/" <<< "$ZIP_LIST"; then
+                echo "::error::APK contains native libraries but is missing ABI '$EXPECTED_ABI' (refusing to label an ABI-specific split APK as universal)."
+                exit 1
+              fi
+            done
+          else
+            NATIVE_ABIS="universal-java-bytecode"
+          fi
+
+          # 5. Verify cryptographic APK signature & truthful signing classification
+          SIGNER_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$SOURCE_APK")"
+          printf '%s\n' "$SIGNER_OUT" > "$RUNNER_TEMP/verlan-diagnostics/apksigner-verify.txt"
+
+          CERT_DN="$(sed -n 's/^Signer #1 certificate DN: //p;q' <<< "$SIGNER_OUT")"
+          CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p;q' <<< "$SIGNER_OUT")"
+
+          if grep -qi "CN=Android Debug" <<< "$CERT_DN"; then
+            VERIFIED_SIGNING_LABEL="Debug-signed (Android Debug Keystore — sideload & testing build)"
+            if [ "$VERLAN_SIGNING_MODE" = "persistent-release-keystore" ]; then
+              echo "::error::Persistent release signing was requested, but APK was signed with Android Debug certificate."
+              exit 1
+            fi
+          else
+            VERIFIED_SIGNING_LABEL="Release-signed (Persistent Keystore — in-place upgrade compatible)"
+          fi
+
+          echo "VALIDATED_SOURCE_APK=$SOURCE_APK" >> "$GITHUB_ENV"
+          echo "VALIDATED_PKG_NAME=$PKG_NAME" >> "$GITHUB_ENV"
+          echo "VALIDATED_VERSION_CODE=$VER_CODE" >> "$GITHUB_ENV"
+          echo "VALIDATED_VERSION_NAME=$VER_NAME" >> "$GITHUB_ENV"
+          echo "VALIDATED_MIN_SDK=$MIN_SDK" >> "$GITHUB_ENV"
+          echo "VALIDATED_TARGET_SDK=$TARGET_SDK" >> "$GITHUB_ENV"
+          echo "VALIDATED_ABIS=$NATIVE_ABIS" >> "$GITHUB_ENV"
+          echo "VALIDATED_SIGNING_LABEL=$VERIFIED_SIGNING_LABEL" >> "$GITHUB_ENV"
+          echo "VALIDATED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+
+          echo "APK validation succeeded: package=$PKG_NAME versionName=$VER_NAME versionCode=$VER_CODE minSdk=$MIN_SDK targetSdk=$TARGET_SDK abis=$NATIVE_ABIS signing='$VERIFIED_SIGNING_LABEL'"
+
+      - name: Prepare VERLAN-universal.apk
+        id: prepare
+        run: |
+          set -euo pipefail
+          rm -rf dist-apk
+          mkdir -p dist-apk
+
+          cp "$VALIDATED_SOURCE_APK" dist-apk/VERLAN-universal.apk
+          (
+            cd dist-apk
+            sha256sum VERLAN-universal.apk > VERLAN-universal.apk.sha256
+            sha256sum -c VERLAN-universal.apk.sha256
+          )
+
+          APK_BYTES="$(stat -c '%s' dist-apk/VERLAN-universal.apk)"
+          APK_MIB="$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.2f MiB", b / (1024 * 1024) }')"
+          APK_SHA256="$(awk '{print $1}' dist-apk/VERLAN-universal.apk.sha256)"
+
+          jq -n \
+            --arg fileName "VERLAN-universal.apk" \
+            --arg packageName "$VALIDATED_PKG_NAME" \
+            --arg versionName "$VALIDATED_VERSION_NAME" \
+            --argjson versionCode "$VALIDATED_VERSION_CODE" \
+            --arg minSdk "$VALIDATED_MIN_SDK" \
+            --arg targetSdk "$VALIDATED_TARGET_SDK" \
+            --arg abis "$VALIDATED_ABIS" \
+            --arg signingMode "$VERLAN_SIGNING_MODE" \
+            --arg signingLabel "$VALIDATED_SIGNING_LABEL" \
+            --arg certSha256 "$VALIDATED_CERT_SHA256" \
+            --arg sha256 "$APK_SHA256" \
+            --arg sizeHuman "$APK_MIB" \
+            --argjson sizeBytes "$APK_BYTES" \
+            --arg commitSha "$GITHUB_SHA" \
+            --arg runId "$GITHUB_RUN_ID" \
+            --arg runNumber "$GITHUB_RUN_NUMBER" \
+            --arg builtAtUtc "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
+            '{
+              fileName: $fileName,
+              packageName: $packageName,
+              versionName: $versionName,
+              versionCode: $versionCode,
+              minSdk: $minSdk,
+              targetSdk: $targetSdk,
+              abis: $abis,
+              signingMode: $signingMode,
+              signingLabel: $signingLabel,
+              signerCertSha256: $certSha256,
+              sha256: $sha256,
+              sizeHuman: $sizeHuman,
+              sizeBytes: $sizeBytes,
+              commitSha: $commitSha,
+              runId: $runId,
+              runNumber: $runNumber,
+              builtAtUtc: $builtAtUtc
+            }' > dist-apk/build-metadata.json
+
+          echo "VALIDATED_APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
+          echo "VALIDATED_APK_SIZE=$APK_MIB ($APK_BYTES bytes)" >> "$GITHUB_ENV"
+          ls -lh dist-apk/
 
       - name: Upload VERLAN-universal.apk artifact
-        uses: actions/upload-artifact@v4
+        id: upload-apk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: VERLAN-universal-apk
-          path: VERLAN-universal.apk
+          name: VERLAN-universal.apk
+          path: dist-apk/VERLAN-universal.apk
+          archive: false
           if-no-files-found: error
+          retention-days: 30
+          overwrite: true
 
-      - name: Publish tagged release APK (Debug-signed universal build)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload APK checksum and metadata artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: VERLAN-universal.apk
-          generate_release_notes: true
-          body: |
-            **VERLAN Universal Android Build (`VERLAN-universal.apk`)**
-            - Universal ABI package (`splits.abi.enable = false`) built with JDK 17 + Capacitor 6 + AndroidX Camera2/CameraX.
-            - *Build Signing Note:* This APK is compiled via `assembleDebug` (debug-signed universal build for direct sideloading and hardware testing; not production Play Store release-signed).
+          name: VERLAN-universal-metadata
+          path: |
+            dist-apk/VERLAN-universal.apk.sha256
+            dist-apk/build-metadata.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Collect build diagnostics and clean temporary keystore
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/verlan-persistent-release.jks"
+          mkdir -p dist-diagnostics
+
+          {
+            echo "=== VERLAN CI Environment Diagnostics ==="
+            echo "Date (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "Commit SHA: ${GITHUB_SHA}"
+            echo "Ref: ${GITHUB_REF}"
+            echo "Event: ${GITHUB_EVENT_NAME}"
+            echo "Node.js: $(node -v 2>&1 || echo 'unavailable')"
+            echo "npm: $(npm -v 2>&1 || echo 'unavailable')"
+            echo "Java:"
+            java -version 2>&1 || true
+            echo "Gradle Wrapper:"
+            (cd android && ./gradlew --version --console=plain 2>&1) || true
+            echo "Android SDK Root: ${ANDROID_HOME:-unset}"
+            echo "Android Build-Tools: ${ANDROID_BUILD_TOOLS_VERSION:-unset}"
+          } > dist-diagnostics/environment-versions.txt
+
+          if [ -f "$RUNNER_TEMP/verlan-diagnostics/gradle-build.log" ]; then
+            cp "$RUNNER_TEMP/verlan-diagnostics/gradle-build.log" dist-diagnostics/gradle-build.log
+            grep -E "(FAILURE:|What went wrong:|Execution failed for task|error:|Caused by:)" \
+              "$RUNNER_TEMP/verlan-diagnostics/gradle-build.log" > dist-diagnostics/compiler-errors.txt || true
+          fi
+
+          for EXTRA_FILE in aapt-badging.txt apksigner-verify.txt; do
+            if [ -f "$RUNNER_TEMP/verlan-diagnostics/$EXTRA_FILE" ]; then
+              cp "$RUNNER_TEMP/verlan-diagnostics/$EXTRA_FILE" "dist-diagnostics/$EXTRA_FILE"
+            fi
+          done
+
+          if [ -f "dist-apk/build-metadata.json" ]; then
+            cp "dist-apk/build-metadata.json" "dist-diagnostics/build-metadata.json"
+          fi
+
+      - name: Upload build diagnostics artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: VERLAN-build-diagnostics
+          path: dist-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+      - name: Write build and validation job summary
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+          VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload-apk.outcome }}
+          ARTIFACT_URL: ${{ steps.upload-apk.outputs.artifact-url }}
+        run: |
+          {
+            echo "## VERLAN Android Build & Validation Summary"
+            echo ""
+            echo "| Stage / Property | Status / Value |"
+            echo "| :--- | :--- |"
+            echo "| **Gradle Compilation** | \`${COMPILE_OUTCOME:-not-run}\` |"
+            echo "| **APK Validation** | \`${VALIDATE_OUTCOME:-not-run}\` |"
+            echo "| **Release File Preparation** | \`${PREPARE_OUTCOME:-not-run}\` |"
+            echo "| **Direct APK Artifact Upload** | \`${UPLOAD_OUTCOME:-not-run}\` |"
+            echo "| **Package Name** | \`${VALIDATED_PKG_NAME:-com.verlan.camera}\` |"
+            echo "| **Version** | \`${VALIDATED_VERSION_NAME:-n/a}\` (\`versionCode=${VALIDATED_VERSION_CODE:-n/a}\`) |"
+            echo "| **Android SDK Range** | \`minSdk ${VALIDATED_MIN_SDK:-24}\` / \`targetSdk ${VALIDATED_TARGET_SDK:-34}\` |"
+            echo "| **Universal ABIs** | \`${VALIDATED_ABIS:-n/a}\` |"
+            echo "| **Signing Status** | ${VALIDATED_SIGNING_LABEL:-n/a} |"
+            echo "| **APK Size** | \`${VALIDATED_APK_SIZE:-n/a}\` |"
+            echo "| **SHA-256 Checksum** | \`${VALIDATED_APK_SHA256:-n/a}\` |"
+            if [ -n "${ARTIFACT_URL:-}" ]; then
+              echo "| **Actions Artifact Download** | [Download \`VERLAN-universal.apk\`](${ARTIFACT_URL}) |"
+            fi
+            echo ""
+            if [ "${COMPILE_OUTCOME:-}" != "success" ] && [ -s "dist-diagnostics/compiler-errors.txt" ]; then
+              echo "### Extracted Compiler / Gradle Errors"
+              echo '```text'
+              head -n 60 dist-diagnostics/compiler-errors.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-apk
+    if: >-
+      success() &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: verlan-release-publish-${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest-build' }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Download VERLAN-universal.apk artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: VERLAN-universal.apk
+          path: release-assets
+          skip-decompress: true
+
+      - name: Download APK checksum and metadata artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: VERLAN-universal-metadata
+          path: release-assets
+
+      - name: Verify downloaded release assets
+        run: |
+          set -euo pipefail
+          ls -la release-assets/
+          if [ ! -s "release-assets/VERLAN-universal.apk" ]; then
+            echo "::error::Downloaded VERLAN-universal.apk is missing or empty."
+            exit 1
+          fi
+          if [ ! -s "release-assets/VERLAN-universal.apk.sha256" ] || [ ! -s "release-assets/build-metadata.json" ]; then
+            echo "::error::Downloaded checksum or build-metadata.json is missing."
+            exit 1
+          fi
+          (
+            cd release-assets
+            sha256sum -c VERLAN-universal.apk.sha256
+          )
+
+      - name: Publish GitHub Release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          META_FILE="release-assets/build-metadata.json"
+          PKG_NAME="$(jq -r '.packageName' "$META_FILE")"
+          VER_NAME="$(jq -r '.versionName' "$META_FILE")"
+          VER_CODE="$(jq -r '.versionCode' "$META_FILE")"
+          MIN_SDK="$(jq -r '.minSdk' "$META_FILE")"
+          TARGET_SDK="$(jq -r '.targetSdk' "$META_FILE")"
+          ABIS="$(jq -r '.abis' "$META_FILE")"
+          SIGNING_MODE="$(jq -r '.signingMode' "$META_FILE")"
+          SIGNING_LABEL="$(jq -r '.signingLabel' "$META_FILE")"
+          CERT_SHA256="$(jq -r '.signerCertSha256' "$META_FILE")"
+          APK_SHA256="$(jq -r '.sha256' "$META_FILE")"
+          APK_SIZE="$(jq -r '.sizeHuman' "$META_FILE")"
+          BUILT_AT="$(jq -r '.builtAtUtc' "$META_FILE")"
+
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s "$GITHUB_SHA")"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if [ "$SIGNING_MODE" = "persistent-release-keystore" ]; then
+            UPGRADE_NOTE="Signed with the persistent VERLAN release keystore (\`SHA-256: ${CERT_SHA256}\`). You can install updates directly over previous release-signed builds without uninstalling."
+          else
+            UPGRADE_NOTE="Signed with an Android debug keystore (\`CN=Android Debug\`, \`SHA-256: ${CERT_SHA256}\`). **Upgrade Note:** Because GitHub-hosted runners use ephemeral debug keystores when \`ANDROID_KEYSTORE_*\` repository secrets are not configured, Android may report an *App not installed / package conflicts with an existing package* signature mismatch when updating over an older build—if that occurs, uninstall the previous debug build before installing the new APK (or configure persistent \`ANDROID_KEYSTORE_*\` secrets)."
+          fi
+
+          generate_release_notes() {
+            local tag_for_urls="$1"
+            local out_file="$2"
+            local direct_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag_for_urls}/VERLAN-universal.apk"
+            local checksum_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag_for_urls}/VERLAN-universal.apk.sha256"
+
+            cat > "$out_file" <<EOF
+          ## VERLAN Universal Android APK (\`VERLAN-universal.apk\`)
+
+          - **Direct APK Download:** [\`VERLAN-universal.apk\`](${direct_url}) (${APK_SIZE})
+          - **SHA-256 Checksum File:** [\`VERLAN-universal.apk.sha256\`](${checksum_url})
+
+          ### Build Metadata
+
+          | Property | Value |
+          | :--- | :--- |
+          | **Build Date (UTC)** | \`${BUILT_AT}\` |
+          | **Commit** | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) — ${COMMIT_SUBJECT} |
+          | **Package Name** | \`${PKG_NAME}\` |
+          | **Version Name** | \`${VER_NAME}\` |
+          | **Version Code** | \`${VER_CODE}\` |
+          | **Supported Android Requirements** | Android 7.0+ (\`minSdk ${MIN_SDK}\`, \`targetSdk ${TARGET_SDK}\`) — Universal ABIs (\`${ABIS}\`) |
+          | **APK Signing Type** | ${SIGNING_LABEL} |
+          | **SHA-256 Checksum** | \`${APK_SHA256}\` |
+          | **GitHub Actions Run** | [Run #${GITHUB_RUN_NUMBER}](${RUN_URL}) |
+
+          ### Signing & Upgrade Compatibility
+
+          ${UPGRADE_NOTE}
+
+          ### Download & Installation Instructions
+
+          1. Download [\`VERLAN-universal.apk\`](${direct_url}) to your Android phone (Android 7.0 / API 24 or newer) or workstation.
+          2. *(Optional)* Verify integrity against the checksum:
+             \`\`\`bash
+             sha256sum -c VERLAN-universal.apk.sha256
+             \`\`\`
+          3. Install on your device by opening \`VERLAN-universal.apk\` (enable *Install unknown apps* if prompted) or via ADB:
+             \`\`\`bash
+             adb install -r VERLAN-universal.apk
+             \`\`\`
+          4. Launch **VERLAN** and grant Camera & Microphone permissions when prompted.
+          EOF
+          }
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # === B. Versioned Release (v*) ===
+            TARGET_TAG="${GITHUB_REF_NAME}"
+            RELEASE_TITLE="VERLAN ${TARGET_TAG}"
+            generate_release_notes "$TARGET_TAG" release-notes.md
+
+            PRERELEASE_ARGS=()
+            if [[ "$TARGET_TAG" == *"-"* ]]; then
+              PRERELEASE_ARGS+=(--prerelease)
+            fi
+
+            if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $TARGET_TAG already exists; attempting safe asset refresh without mutating historical tag."
+              if ! gh release upload "$TARGET_TAG" \
+                release-assets/VERLAN-universal.apk \
+                release-assets/VERLAN-universal.apk.sha256 \
+                --clobber \
+                --repo "$GITHUB_REPOSITORY"; then
+                echo "::warning::Existing versioned release $TARGET_TAG is immutable; preserving published historical release untouched."
+              fi
+            else
+              gh release create "$TARGET_TAG" \
+                release-assets/VERLAN-universal.apk \
+                release-assets/VERLAN-universal.apk.sha256 \
+                --repo "$GITHUB_REPOSITORY" \
+                --verify-tag \
+                --title "$RELEASE_TITLE" \
+                --notes-file release-notes.md \
+                --generate-notes \
+                "${PRERELEASE_ARGS[@]}"
+            fi
+
+            PUBLISHED_TAG="$TARGET_TAG"
+            PUBLISH_STATUS="published-versioned"
+          else
+            # === A. Automatic Rolling Build from main (latest-build) ===
+            ROLLING_TAG="latest-build"
+            ROLLING_TITLE="VERLAN — Latest Android Build"
+
+            # Commit ancestry guard: prevent older workflow reruns from overwriting a newer commit on latest-build
+            EXISTING_REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${ROLLING_TAG}" 2>/dev/null || true)"
+            EXISTING_COMMIT_SHA=""
+            if [ -n "$EXISTING_REF_JSON" ]; then
+              OBJ_TYPE="$(jq -r '.object.type // empty' <<< "$EXISTING_REF_JSON")"
+              OBJ_SHA="$(jq -r '.object.sha // empty' <<< "$EXISTING_REF_JSON")"
+              if [ "$OBJ_TYPE" = "commit" ]; then
+                EXISTING_COMMIT_SHA="$OBJ_SHA"
+              elif [ "$OBJ_TYPE" = "tag" ] && [ -n "$OBJ_SHA" ]; then
+                EXISTING_COMMIT_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${OBJ_SHA}" --jq '.object.sha' 2>/dev/null || true)"
+              fi
+            fi
+
+            if [ -n "$EXISTING_COMMIT_SHA" ] && [ "$EXISTING_COMMIT_SHA" != "$GITHUB_SHA" ]; then
+              CMP_STATUS="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${EXISTING_COMMIT_SHA}" --jq '.status' 2>/dev/null || echo 'unknown')"
+              if [ "$CMP_STATUS" = "ahead" ]; then
+                echo "::notice::Rolling tag '${ROLLING_TAG}' already points to newer commit ${EXISTING_COMMIT_SHA}; skipping overwrite from older commit ${GITHUB_SHA}."
+                echo "release_status=skipped-older-commit" >> "$GITHUB_OUTPUT"
+                echo "published_tag=${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
+                echo "release_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
+                echo "apk_download_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${ROLLING_TAG}/VERLAN-universal.apk" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+
+            generate_release_notes "$ROLLING_TAG" release-notes.md
+
+            if gh release view "$ROLLING_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              # Upload new verified assets before editing release metadata
+              if gh release upload "$ROLLING_TAG" \
+                release-assets/VERLAN-universal.apk \
+                release-assets/VERLAN-universal.apk.sha256 \
+                --clobber \
+                --repo "$GITHUB_REPOSITORY"; then
+
+                if [ -n "$EXISTING_REF_JSON" ]; then
+                  gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${ROLLING_TAG}" \
+                    -f sha="$GITHUB_SHA" -F force=true >/dev/null
+                else
+                  gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+                    -f ref="refs/tags/${ROLLING_TAG}" -f sha="$GITHUB_SHA" >/dev/null
+                fi
+
+                gh release edit "$ROLLING_TAG" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --target "$GITHUB_SHA" \
+                  --title "$ROLLING_TITLE" \
+                  --notes-file release-notes.md \
+                  --prerelease
+
+                # Remove any stale unexpected assets if present so duplicates never accumulate
+                STALE_ASSETS="$(gh release view "$ROLLING_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -vxF -e 'VERLAN-universal.apk' -e 'VERLAN-universal.apk.sha256' || true)"
+                if [ -n "$STALE_ASSETS" ]; then
+                  while IFS= read -r ASSET_NAME; do
+                    [ -z "$ASSET_NAME" ] && continue
+                    gh release delete-asset "$ROLLING_TAG" "$ASSET_NAME" --yes --repo "$GITHUB_REPOSITORY" || true
+                  done <<< "$STALE_ASSETS"
+                fi
+
+                PUBLISHED_TAG="$ROLLING_TAG"
+                PUBLISH_STATUS="updated-rolling"
+              else
+                # Repository enforces immutable releases: publish under a unique build tag rather than bypassing restrictions
+                FALLBACK_TAG="build-${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+                echo "::warning::Rolling release '${ROLLING_TAG}' cannot be mutated (immutable releases active); publishing under unique tag '${FALLBACK_TAG}'."
+                generate_release_notes "$FALLBACK_TAG" release-notes.md
+                gh release create "$FALLBACK_TAG" \
+                  release-assets/VERLAN-universal.apk \
+                  release-assets/VERLAN-universal.apk.sha256 \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --target "$GITHUB_SHA" \
+                  --title "VERLAN — Android Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+                  --notes-file release-notes.md \
+                  --prerelease
+                PUBLISHED_TAG="$FALLBACK_TAG"
+                PUBLISH_STATUS="published-immutable-fallback"
+              fi
+            else
+              if [ -n "$EXISTING_REF_JSON" ]; then
+                gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${ROLLING_TAG}" \
+                  -f sha="$GITHUB_SHA" -F force=true >/dev/null
+              else
+                gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+                  -f ref="refs/tags/${ROLLING_TAG}" -f sha="$GITHUB_SHA" >/dev/null
+              fi
+
+              gh release create "$ROLLING_TAG" \
+                release-assets/VERLAN-universal.apk \
+                release-assets/VERLAN-universal.apk.sha256 \
+                --repo "$GITHUB_REPOSITORY" \
+                --verify-tag \
+                --title "$ROLLING_TITLE" \
+                --notes-file release-notes.md \
+                --prerelease
+
+              PUBLISHED_TAG="$ROLLING_TAG"
+              PUBLISH_STATUS="created-rolling"
+            fi
+          fi
+
+          RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${PUBLISHED_TAG}"
+          DIRECT_APK_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${PUBLISHED_TAG}/VERLAN-universal.apk"
+
+          echo "release_status=$PUBLISH_STATUS" >> "$GITHUB_OUTPUT"
+          echo "published_tag=$PUBLISHED_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "apk_download_url=$DIRECT_APK_URL" >> "$GITHUB_OUTPUT"
+          echo "Published GitHub Release: $RELEASE_URL"
+
+      - name: Write release publication job summary
+        if: always()
+        env:
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          RELEASE_STATUS: ${{ steps.publish.outputs.release_status }}
+          PUBLISHED_TAG: ${{ steps.publish.outputs.published_tag }}
+          RELEASE_URL: ${{ steps.publish.outputs.release_url }}
+          APK_DOWNLOAD_URL: ${{ steps.publish.outputs.apk_download_url }}
+        run: |
+          META_FILE="release-assets/build-metadata.json"
+          APK_SHA256="$(jq -r '.sha256 // "n/a"' "$META_FILE" 2>/dev/null || echo 'n/a')"
+          APK_SIZE="$(jq -r '.sizeHuman // "n/a"' "$META_FILE" 2>/dev/null || echo 'n/a')"
+          {
+            echo "## VERLAN GitHub Release Publication Summary"
+            echo ""
+            echo "| Property | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Release Step Outcome** | \`${PUBLISH_OUTCOME:-not-run}\` (\`${RELEASE_STATUS:-n/a}\`) |"
+            echo "| **Published Tag** | \`${PUBLISHED_TAG:-n/a}\` |"
+            echo "| **APK Size** | \`${APK_SIZE}\` |"
+            echo "| **SHA-256 Checksum** | \`${APK_SHA256}\` |"
+            if [ -n "${RELEASE_URL:-}" ]; then
+              echo "| **GitHub Release Page** | [${RELEASE_URL}](${RELEASE_URL}) |"
+            fi
+            if [ -n "${APK_DOWNLOAD_URL:-}" ]; then
+              echo "| **Direct APK Download** | [\`VERLAN-universal.apk\`](${APK_DOWNLOAD_URL}) |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
