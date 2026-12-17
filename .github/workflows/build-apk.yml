@@ -203,12 +203,12 @@ jobs:
           BADGING="$("$AAPT_BIN" dump badging "$SOURCE_APK")"
           printf '%s\n' "$BADGING" > "$RUNNER_TEMP/verlan-diagnostics/aapt-badging.txt"
 
-          PKG_NAME="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
-          VER_CODE="$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
-          VER_NAME="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
-          MIN_SDK="$(sed -n "s/^sdkVersion:'\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
-          TARGET_SDK="$(sed -n "s/^targetSdkVersion:'\([^']*\)'.*/\1/p;q" <<< "$BADGING")"
-          NATIVE_ABIS="$(sed -n "s/^native-code: //p;q" <<< "$BADGING" | tr -d "'" | tr ' ' ',' | sed 's/,$//')"
+          PKG_NAME="$(sed -n "/^package: /{s/^package: name='\([^']*\)'.*/\1/p;q;}" <<< "$BADGING")"
+          VER_CODE="$(sed -n "/^package: /{s/.*versionCode='\([^']*\)'.*/\1/p;q;}" <<< "$BADGING")"
+          VER_NAME="$(sed -n "/^package: /{s/.*versionName='\([^']*\)'.*/\1/p;q;}" <<< "$BADGING")"
+          MIN_SDK="$(sed -n "/^sdkVersion:/{s/^sdkVersion:'\([^']*\)'.*/\1/p;q;}" <<< "$BADGING")"
+          TARGET_SDK="$(sed -n "/^targetSdkVersion:/{s/^targetSdkVersion:'\([^']*\)'.*/\1/p;q;}" <<< "$BADGING")"
+          NATIVE_ABIS="$(sed -n "/^native-code: /{s/^native-code: //p;q;}" <<< "$BADGING" | tr -d "'" | xargs | tr ' ' ',')"
 
           if [ "$PKG_NAME" != "com.verlan.camera" ]; then
             echo "::error::Invalid APK package name '$PKG_NAME' (expected 'com.verlan.camera')."
@@ -250,8 +250,8 @@ jobs:
           SIGNER_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$SOURCE_APK")"
           printf '%s\n' "$SIGNER_OUT" > "$RUNNER_TEMP/verlan-diagnostics/apksigner-verify.txt"
 
-          CERT_DN="$(sed -n 's/^Signer #1 certificate DN: //p;q' <<< "$SIGNER_OUT")"
-          CERT_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p;q' <<< "$SIGNER_OUT")"
+          CERT_DN="$(sed -n '/^Signer #1 certificate DN: /{s/^Signer #1 certificate DN: //p;q;}' <<< "$SIGNER_OUT")"
+          CERT_SHA256="$(sed -n '/^Signer #1 certificate SHA-256 digest: /{s/^Signer #1 certificate SHA-256 digest: //p;q;}' <<< "$SIGNER_OUT")"
 
           if grep -qi "CN=Android Debug" <<< "$CERT_DN"; then
             VERIFIED_SIGNING_LABEL="Debug-signed (Android Debug Keystore — sideload & testing build)"
@@ -598,7 +598,7 @@ jobs:
                 --title "$RELEASE_TITLE" \
                 --notes-file release-notes.md \
                 --generate-notes \
-                "${PRERELEASE_ARGS[@]}"
+                ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
             fi
 
             PUBLISHED_TAG="$TARGET_TAG"
@@ -609,9 +609,15 @@ jobs:
             ROLLING_TITLE="VERLAN — Latest Android Build"
 
             # Commit ancestry guard: prevent older workflow reruns from overwriting a newer commit on latest-build
-            EXISTING_REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${ROLLING_TAG}" 2>/dev/null || true)"
+            TAG_REF_EXISTS="false"
+            EXISTING_REF_JSON=""
+            if RAW_REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${ROLLING_TAG}" 2>/dev/null)"; then
+              TAG_REF_EXISTS="true"
+              EXISTING_REF_JSON="$RAW_REF_JSON"
+            fi
+
             EXISTING_COMMIT_SHA=""
-            if [ -n "$EXISTING_REF_JSON" ]; then
+            if [ "$TAG_REF_EXISTS" = "true" ] && [ -n "$EXISTING_REF_JSON" ]; then
               OBJ_TYPE="$(jq -r '.object.type // empty' <<< "$EXISTING_REF_JSON")"
               OBJ_SHA="$(jq -r '.object.sha // empty' <<< "$EXISTING_REF_JSON")"
               if [ "$OBJ_TYPE" = "commit" ]; then
@@ -622,14 +628,15 @@ jobs:
             fi
 
             if [ -n "$EXISTING_COMMIT_SHA" ] && [ "$EXISTING_COMMIT_SHA" != "$GITHUB_SHA" ]; then
-              CMP_STATUS="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${EXISTING_COMMIT_SHA}" --jq '.status' 2>/dev/null || echo 'unknown')"
-              if [ "$CMP_STATUS" = "ahead" ]; then
-                echo "::notice::Rolling tag '${ROLLING_TAG}' already points to newer commit ${EXISTING_COMMIT_SHA}; skipping overwrite from older commit ${GITHUB_SHA}."
-                echo "release_status=skipped-older-commit" >> "$GITHUB_OUTPUT"
-                echo "published_tag=${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
-                echo "release_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
-                echo "apk_download_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${ROLLING_TAG}/VERLAN-universal.apk" >> "$GITHUB_OUTPUT"
-                exit 0
+              if CMP_STATUS="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${EXISTING_COMMIT_SHA}" --jq '.status' 2>/dev/null)"; then
+                if [ "$CMP_STATUS" = "ahead" ]; then
+                  echo "::notice::Rolling tag '${ROLLING_TAG}' already points to newer commit ${EXISTING_COMMIT_SHA}; skipping overwrite from older commit ${GITHUB_SHA}."
+                  echo "release_status=skipped-older-commit" >> "$GITHUB_OUTPUT"
+                  echo "published_tag=${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
+                  echo "release_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
+                  echo "apk_download_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${ROLLING_TAG}/VERLAN-universal.apk" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
               fi
             fi
 
@@ -643,7 +650,7 @@ jobs:
                 --clobber \
                 --repo "$GITHUB_REPOSITORY"; then
 
-                if [ -n "$EXISTING_REF_JSON" ]; then
+                if [ "$TAG_REF_EXISTS" = "true" ]; then
                   gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${ROLLING_TAG}" \
                     -f sha="$GITHUB_SHA" -F force=true >/dev/null
                 else
@@ -686,7 +693,7 @@ jobs:
                 PUBLISH_STATUS="published-immutable-fallback"
               fi
             else
-              if [ -n "$EXISTING_REF_JSON" ]; then
+              if [ "$TAG_REF_EXISTS" = "true" ]; then
                 gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${ROLLING_TAG}" \
                   -f sha="$GITHUB_SHA" -F force=true >/dev/null
               else
